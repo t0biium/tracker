@@ -42,12 +42,12 @@ final class ParityTests: XCTestCase {
             var pt = 9.0; let frames = sc["frames"] as! [[String: Any]], want = sc["out"] as! [[Any]]
             for (i, fr) in frames.enumerated() {
                 let t = (fr["t"] as! NSNumber).doubleValue; eye.set(fr["p"] as! [[Any]])
-                while pt < t { pt = ((pt + 0.01) * 1e4).rounded() / 1e4; pose.note(pt, 12 * sin(pt * 0.8), -5 + 4 * sin(pt * 0.5)) }
+                while pt < t { pt = ((pt + 0.01) * 1e4).rounded() / 1e4; let az: Double = 12 * sin(pt * 0.8), el: Double = -5 + 4 * sin(pt * 0.5); pose.note(pt, az, el) }
                 if i == 6, let q = eye.people.first { f.select((q.x + q.w / 2) / eye.width, (q.y + q.h / 2) / eye.height) }
                 if i == 200, let b = f.neighbour(eye, 1) { f.select(b.mx, b.my) }
                 let e = f.frame(eye, t), T = f.target, o = want[i]; func d(_ k: Int) -> Double { (o[k] as! NSNumber).doubleValue }
                 XCTAssertEqual(e.rawValue, o[0] as! String, "scene \(n) look \(i)"); looks += 1
-                let mine = [f.out.yaw, f.out.pitch, T?.x ?? -1, T?.y ?? -1, T?.size ?? -1, T?.lostFor ?? -1, Double(f.seen.count), f.clear()?.x ?? -1]
+                var mine: [Double] = [f.out.yaw, f.out.pitch]; mine.append(T?.x ?? -1); mine.append(T?.y ?? -1); mine.append(T?.size ?? -1); mine.append(T?.lostFor ?? -1); mine.append(Double(f.seen.count)); mine.append(f.clear()?.x ?? -1)
                 for k in 0..<8 { let off = abs(mine[k] - d(k + 1)); worst = max(worst, off); if off > 1e-4 { XCTFail("scene \(n) look \(i) value \(k): \(mine[k]) instead of \(d(k + 1))"); return } }
             }
         }
