@@ -37,20 +37,33 @@ struct SettingsView: View {
 struct ClipsView: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var sure = false, playing: Clip?
+    @State private var sure = false
+    @State private var playing: Clip?
     var body: some View {
         NavigationStack {
             List {
                 ForEach(m.clips) { c in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button { playing = c } label: { VStack(alignment: .leading) { Text(c.made, format: .dateTime.weekday().hour().minute().second()).font(.headline); Text("\(c.vertical ? "Vertical cut" : c.wide ? "Horizontal" : "Vertical"), \(Int(c.seconds.rounded())) s, \(Int(c.megabytes)) MB\(c.saved ? ", in Photos" : ", not in Photos yet")").font(.subheadline).foregroundStyle(.secondary) } }.buttonStyle(.plain)
-                        HStack { if c.wide && !c.hasVertical { Button("Make vertical") { m.makeVertical(c); dismiss() }.disabled(m.converting != nil) }; if !c.saved { Button("Save to Photos") { Task { await m.save(c) } } }; ShareLink("Share", item: c.url) }.buttonStyle(.bordered)
-                    }.swipeActions { Button("Delete", role: .destructive) { m.delete([c]) } }
+                    ClipRow(c: c, play: { playing = c }, done: { dismiss() }).swipeActions { Button("Delete", role: .destructive) { m.delete([c]) } }
                 }
                 if m.clips.contains(where: \.saved) { Button("Delete the ones that are in Photos", role: .destructive) { sure = true } }
             }.navigationTitle("Clips").toolbar { Button("Done") { dismiss() } }
                 .confirmationDialog("They stay in Photos, but you can't make vertical versions of them here any more.", isPresented: $sure, titleVisibility: .visible) { Button("Delete from this app", role: .destructive) { m.delete(m.clips.filter(\.saved)) } }
                 .sheet(item: $playing) { c in VideoPlayer(player: AVPlayer(url: c.url)).ignoresSafeArea() }
         }.preferredColorScheme(.dark)
+    }
+}
+struct ClipRow: View {
+    @EnvironmentObject var m: AppModel
+    let c: Clip, play: () -> Void, done: () -> Void
+    private var about: String { let kind = c.vertical ? "Vertical cut" : c.wide ? "Horizontal" : "Vertical", place = c.saved ? "in Photos" : "not in Photos yet"; return "\(kind), \(Int(c.seconds.rounded())) s, \(Int(c.megabytes)) MB, \(place)" }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: play) { VStack(alignment: .leading) { Text(c.made, format: .dateTime.weekday().hour().minute().second()).font(.headline); Text(about).font(.subheadline).foregroundStyle(.secondary) } }.buttonStyle(.plain)
+            HStack {
+                if c.wide && !c.hasVertical { Button("Make vertical") { m.makeVertical(c); done() }.disabled(m.converting != nil) }
+                if !c.saved { Button("Save to Photos") { Task { await m.save(c) } } }
+                ShareLink("Share", item: c.url)
+            }.buttonStyle(.bordered)
+        }
     }
 }

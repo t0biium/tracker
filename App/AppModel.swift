@@ -13,7 +13,11 @@ struct Clip: Codable, Identifiable, Equatable {
 @MainActor final class AppModel: ObservableObject {
     @Published var screen = Screen()
     @Published var settings = Settings() { didSet { if settings != oldValue { settingsChanged(oldValue) } } }
-    @Published var clips: [Clip] = [], recordingSince: Date?, converting: String?, progress = 0.0, notice: String?
+    @Published var clips: [Clip] = []
+    @Published var recordingSince: Date?
+    @Published var converting: String?
+    @Published var progress = 0.0
+    @Published var notice: String?
     let engine: Engine, camera: Camera, gimbal: BluetoothGimbal, motion: Motion
     private var fromEngine = false, conversion: Task<Void, Never>?, detectorReady = false
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -88,9 +92,12 @@ struct Clip: Codable, Identifiable, Equatable {
         recordingSince = nil; let e = engine, raw: [(Double, Double?)] = await withCheckedContinuation { k in e.q.async { let p = e.takePath(); e.recordingChanged(false); k.resume(returning: p) } }
         UINotificationFeedbackGenerator().notificationOccurred(error == nil ? .success : .error)
         guard let length = try? await AVURLAsset(url: u).load(.duration).seconds, length > 0.2 else { tell { $0.say("Nothing was recorded (\(error ?? "too short")). Try again.") }; try? FileManager.default.removeItem(at: u); return }
-        let start = ended - length, wide = await TallClip.isWide(u); let c = Clip(file: u.lastPathComponent, made: Date(), seconds: length, wide: wide, path: raw.compactMap { t, x in t < start - 1 || t > ended + 1 ? nil : [((t - start) * 1000).rounded() / 1000, x.map { ($0 * 10000).rounded() / 10000 } ?? -1] })
+        let start = ended - length, wide = await TallClip.isWide(u); let c = Clip(file: u.lastPathComponent, made: Date(), seconds: length, wide: wide, path: Self.tidy(raw, start, ended))
         clips.insert(c, at: 0); keepList(); let seen = raw.filter { $0.1 != nil }.count; tell { $0.note(String(format: "clip %.1f s, %@, %d looks, %d with the rider, began %.2f s after the command%@", length, wide ? "wide" : "tall", raw.count, seen, start - begun, error.map { ", " + $0 } ?? "")) }
         if settings.autoSave { await save(c) } else { tell { $0.say("Clip ready. Open Clips to save it.") } }
+    }
+    private static func tidy(_ raw: [(Double, Double?)], _ start: Double, _ end: Double) -> [[Double]] {
+        var l: [[Double]] = []; for (t, x) in raw where t >= start - 1 && t <= end + 1 { let s = ((t - start) * 1000).rounded() / 1000, p = x.map { ($0 * 10000).rounded() / 10000 } ?? -1; l.append([s, p]) }; return l
     }
     private func keepList() { if let d = try? JSONEncoder().encode(clips) { try? d.write(to: Self.list, options: .atomic) } }
     private func change(_ c: Clip, _ f: (inout Clip) -> Void) { if let i = clips.firstIndex(where: { $0.id == c.id }) { f(&clips[i]); keepList() } }

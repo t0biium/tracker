@@ -17,7 +17,8 @@ struct Preview: UIViewRepresentable {
 
 struct MainView: View {
     @EnvironmentObject var m: AppModel
-    @State private var panel: Panel?, drag = false
+    @State private var panel: Panel?
+    @State private var drag = false
     enum Panel: String, Identifiable { case settings, clips; var id: String { rawValue } }
     var body: some View {
         GeometryReader { g in

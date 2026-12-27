@@ -24,8 +24,11 @@ final class Engine {
     let follower = Follower(), pose = Pose(), eye = CameraEye()
     var link: GimbalLink?, settings = Settings() { didSet { if settings != oldValue { onSettings?(settings); apply() } } }
     var onScreen: ((Screen) -> Void)?, onSettings: ((Settings) -> Void)?, record: ((Bool) -> Void)?
-    private(set) var screen = Screen(), log: [String] = []
-    private var viewAngle = 65.0, now: Double { CACurrentMediaTime() }, started = CACurrentMediaTime()
+    private(set) var screen = Screen()
+    private(set) var log: [String] = []
+    private var viewAngle = 65.0
+    private let started = CACurrentMediaTime()
+    private var now: Double { CACurrentMediaTime() }
     init() { follower.pose = pose; eye.onError = { [weak self] e in self?.once("detection: \(e.localizedDescription)") } }
 
     // MARK: messages and the report
@@ -348,8 +351,12 @@ final class Engine {
 
     func report(_ head: [String]) -> String {
         func hex(_ p: [UInt8]) -> String { p.prefix(40).map { String(format: "%02x", $0) }.joined() }; let e = JSONEncoder(); e.outputFormatting = .sortedKeys
-        return (head + ["gimbal \(link?.connected == true ? "connected" : "not connected"), sent \(sent), failed \(failed), battery \(battery.map(String.init) ?? "?")", "settings " + (String(data: (try? e.encode(settings)) ?? Data(), encoding: .utf8) ?? "?"),
-            String(format: "picture %.0f ms old, look %.0f ms, view %.1f deg, quarter %d, lean %.0f, looking up %.0f", pictureAge * 1000, work * 1000, follower.hfov, quarter, pose.lean, pose.el)] + log
-            + rides.map { "steering (s, right, up, turn, tilt, camera right, camera up): " + $0.joined(separator: " | ") } + ["gimbal now: \(angles.map { "\($0)" } ?? "?") \(status.map { "\($0)" } ?? "?")"] + kinds.sorted { $0.key < $1.key }.map { "heard \($0.key) x\($0.value.n) last \(hex($0.value.last)) changes \(hex($0.value.moved))" }).joined(separator: "\n")
+        var l = head; l.append("gimbal \(link?.connected == true ? "connected" : "not connected"), sent \(sent), failed \(failed), battery \(battery.map(String.init) ?? "?")")
+        l.append("settings " + (String(data: (try? e.encode(settings)) ?? Data(), encoding: .utf8) ?? "?"))
+        l.append(String(format: "picture %.0f ms old, look %.0f ms, view %.1f deg, quarter %d, lean %.0f, looking up %.0f", pictureAge * 1000, work * 1000, follower.hfov, quarter, pose.lean, pose.el)); l += log
+        for r in rides { l.append("steering (s, right, up, turn, tilt, camera right, camera up): " + r.joined(separator: " | ")) }
+        l.append("gimbal now: \(angles.map { "\($0)" } ?? "?") \(status.map { "\($0)" } ?? "?")")
+        for (k, v) in kinds.sorted(by: { $0.key < $1.key }) { l.append("heard \(k) x\(v.n) last \(hex(v.last)) changes \(hex(v.moved))") }
+        return l.joined(separator: "\n")
     }
 }
