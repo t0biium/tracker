@@ -1,0 +1,35 @@
+name: Build app
+on:
+  push: { branches: [app] }
+permissions: { contents: read }
+concurrency: { group: app, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare
+        run: |
+          xcodebuild -version
+          mkdir -p App/Resources
+          curl -fsSL -o App/Resources/efficientdet_lite0.tflite https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite
+          ls -l App/Resources; shasum -a 256 App/Resources/*.tflite
+          which xcodegen || brew install --quiet xcodegen
+          xcodegen generate
+          pod install
+      - name: Build the app file
+        run: |
+          set -o pipefail
+          xcodebuild -workspace RiderTracker.xcworkspace -scheme RiderTracker -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build_app.log | grep -E "error:|warning: .*(App|Core)/|BUILD" | sort -u | head -80
+          mkdir -p build/Payload && cp -R build/dd/Build/Products/Release-iphoneos/RiderTracker.app build/Payload/ && cd build && zip -qry RiderTracker.ipa Payload && ls -l RiderTracker.ipa
+      - uses: actions/upload-artifact@v4
+        with: { name: RiderTracker-app, path: build/RiderTracker.ipa }
+      - name: Test in the simulator
+        run: |
+          set -o pipefail
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 Pro \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/'); echo "device $DEV"
+          xcodebuild -workspace RiderTracker.xcworkspace -scheme RiderTracker -destination "id=$DEV" -derivedDataPath build/dt CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test 2>&1 | tee test.log | grep -E "error:|Test Case|Executed|TEST|^>>" | head -200
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: logs, path: "*.log" }
