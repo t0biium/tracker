@@ -23,8 +23,13 @@ final class ParityTests: XCTestCase {
             XCTAssertEqual(b.lag, want[0], accuracy: 1e-6); XCTAssertEqual(b.motor, want[1], accuracy: 1e-6); XCTAssertEqual(b.scale, want[2], accuracy: 1e-6) }
     }
     func testButtonFinder() {
-        let f = ButtonFinder(); func msg(_ on: Bool, _ i: Int) { f2.add("04:57", [0, 4, 0, 4, on ? 0x3f : 0x2f, UInt8(i * 37 & 255)]); f2.add("04:05", [UInt8(i * 11 & 255), 0, on ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }
-        var f2 = f; for i in 0..<60 { msg(false, i) }; f2 = f.next(); for i in 0..<120 { msg([20, 21, 50, 51, 52, 90].contains(i), i) }
+        let f = ButtonFinder(); var f2 = f
+        func msg(_ on: Bool, _ i: Int) {
+            let noise = UInt8((i * 37) & 255), angle = UInt8((i * 11) & 255), press: UInt8 = on ? 0x3f : 0x2f, near: UInt8 = on ? 1 : 0
+            f2.add("04:57", [0, 4, 0, 4, press, noise]); f2.add("04:05", [angle, 0, near, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        }
+        for i in 0..<60 { msg(false, i) }
+        f2 = f.next(); for i in 0..<120 { msg([20, 21, 50, 51, 52, 90].contains(i), i) }
         let b = f2.result(); XCTAssertEqual(b?.kind, "04:57"); XCTAssertEqual(b?.at, 4); XCTAssertTrue(b!.isPressed("04:57", [0, 4, 0, 4, 0x3f, 9])); XCTAssertFalse(b!.isPressed("04:57", [0, 4, 0, 4, 0x2f, 9]))
         f2 = f.next(); for i in 0..<120 { msg(false, i) }; XCTAssertNil(f2.result())
     }
