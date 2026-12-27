@@ -10,7 +10,7 @@
   Person detection: Google MediaPipe and EfficientDet-Lite0 (Apache License 2.0), loaded from Google's and jsDelivr's servers.
 -->
 <style>
-:root{--ink:#f4f7f8;--dim:#b3bfc4;--panel:rgb(12 20 24/.82);--line:rgb(255 255 255/.18);--go:#ffb12b;--rec:#d92c20;color-scheme:dark;
+:root{--vw:100vw;--vh:100dvh;--ink:#f4f7f8;--dim:#b3bfc4;--panel:rgb(12 20 24/.82);--line:rgb(255 255 255/.18);--go:#ffb12b;--rec:#d92c20;color-scheme:dark;
  --l:max(12px,env(safe-area-inset-left,0px));--r:max(12px,env(safe-area-inset-right,0px));--t:max(12px,env(safe-area-inset-top,0px));--b:max(12px,env(safe-area-inset-bottom,0px))}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:#0c1418;color:var(--ink);font:16px/1.4 system-ui,sans-serif;overscroll-behavior:none}
@@ -20,7 +20,14 @@ button:active{background:#2a3a41}
 button:disabled{opacity:.45}
 :focus-visible{outline:3px solid var(--go);outline-offset:2px}
 #stage{position:fixed;inset:0;height:100dvh;overflow:hidden}
+#stage[class]{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%) rotate(var(--turn))}
+#stage.q1,#stage.q3{width:100dvh;height:100dvw;--vw:100dvh;--vh:100dvw}
+#stage.q2{width:100dvw;height:100dvh;--t:max(12px,env(safe-area-inset-bottom,0px));--b:max(12px,env(safe-area-inset-top,0px))}
+#stage.q1{--turn:90deg;--back:-90deg;--t:max(12px,env(safe-area-inset-right,0px));--r:max(12px,env(safe-area-inset-bottom,0px));--b:max(12px,env(safe-area-inset-left,0px));--l:max(12px,env(safe-area-inset-top,0px))}
+#stage.q2{--turn:180deg;--back:180deg}
+#stage.q3{--turn:-90deg;--back:90deg;--t:max(12px,env(safe-area-inset-left,0px));--l:max(12px,env(safe-area-inset-bottom,0px));--b:max(12px,env(safe-area-inset-right,0px));--r:max(12px,env(safe-area-inset-top,0px))}
 #video,#overlay{position:absolute;inset:0;width:100%;height:100%}
+#stage[class] #video{inset:auto;left:50%;top:50%;width:100dvw;height:100dvh;transform:translate(-50%,-50%) rotate(var(--back))}
 #video{object-fit:contain;background:#000}
 #overlay{touch-action:none;-webkit-user-select:none;user-select:none}
 .bar{position:absolute;left:0;right:0;display:flex;flex-wrap:wrap;gap:8px;align-items:center;pointer-events:none;padding-left:var(--l);padding-right:var(--r)}
@@ -41,7 +48,7 @@ button:disabled{opacity:.45}
 #stage[data-rec][data-state=on]::after{border-top-color:var(--go);border-bottom-color:var(--go)}
 #stage[data-rec][data-state=lost]::after{border-top:5px dashed var(--go);border-bottom:5px dashed var(--go)}
 #record[aria-pressed=true]{background:var(--rec);border-color:transparent;color:#fff}
-.sheet{position:absolute;right:var(--r);top:calc(var(--t) + 58px);bottom:calc(var(--b) + 58px);width:min(340px,calc(100vw - 24px));height:fit-content;max-height:calc(100dvh - var(--t) - var(--b) - 116px);overflow:auto;background:rgb(12 20 24/.96);border:1px solid var(--line);border-radius:14px;padding:14px}
+.sheet{position:absolute;right:var(--r);top:calc(var(--t) + 58px);bottom:calc(var(--b) + 58px);width:min(340px,calc(var(--vw) - 24px));height:fit-content;max-height:calc(var(--vh) - var(--t) - var(--b) - 116px);overflow:auto;background:rgb(12 20 24/.96);border:1px solid var(--line);border-radius:14px;padding:14px}
 .sheet p{margin:0 0 8px;color:var(--dim);font-size:14px;text-wrap:pretty}
 .sheet label{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:48px}
 .sheet input[type=checkbox]{flex:none;width:24px;height:24px;accent-color:var(--go)}
@@ -73,6 +80,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
     <label>Reverse up/down <input type="checkbox" id="revTilt"></label>
     <label>Slower, safer detection <input type="checkbox" id="safe"></label>
     <button id="again" hidden>Check directions again</button>
+    <button id="turn" hidden>Picture sideways? Turn it</button>
     <button id="learn" hidden>Use the gimbal's record button</button>
     <button id="forget" hidden>Forget the gimbal's button</button>
     <button id="leave" hidden>Disconnect gimbal</button>
@@ -98,7 +106,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
 </main>
 
 <script type="module">
-const VERSION = '3.0';
+const VERSION = '3.1';
 const UUID = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
 /* ---------- 1. Gimbal packets ---------- */
 const MAX_SPEED = 110;                       // degrees per second; the gimbal itself is rated for 120
@@ -237,9 +245,20 @@ const overlap = (a, b) => {
 const canvas = (w, h, o) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c.getContext('2d', o); };
 const LOST = 0.6, COAST = 1.6, GIVE_UP = 6, LOOK = 320;
 
+// The phone may sit sideways in the gimbal while the page still gets an upright picture. `q` = how many quarter turns
+// clockwise the world is rotated in the camera picture. Everything else works in upright coordinates; W and H are the upright size.
+// Draw the upright region (x, y, w, h) of a camera picture into a canvas of size dw x dh.
+export function drawUpright(g, src, q, W, H, x, y, w, h, dw, dh) {
+  if (!q) return g.drawImage(src, x, y, w, h, 0, 0, dw, dh);
+  const odd = q & 1, [sx, sy] = q === 1 ? [H - y - h, x] : q === 2 ? [W - x - w, H - y - h] : [y, W - x - w];
+  g.save(); g.translate(dw / 2, dh / 2); g.rotate(-q * Math.PI / 2);
+  if (odd) g.drawImage(src, sx, sy, h, w, -dh / 2, -dw / 2, dh, dw); else g.drawImage(src, sx, sy, w, h, -dw / 2, -dh / 2, dw, dh);
+  g.restore();
+}
+
 export class Follower {
   constructor({ detect, hfov = 65 }) {
-    this.detect = detect; this.hfov = hfov; this.gain = 1.5; this.useTilt = true; this.steering = true;
+    this.detect = detect; this.hfov = hfov; this.gain = 1.5; this.useTilt = true; this.steering = true; this.quarter = 0;
     this.setLook(false);
     this.pan = new Axis(); this.tilt = new Axis(); this.out = { yaw: 0, pitch: 0 };
     this.target = null; this.want = null; this.seen = []; this.others = []; this.last = null; this.turn = 0;
@@ -255,6 +274,8 @@ export class Follower {
     for (const b of this.seen) { const [x, y] = mid(b), d = Math.max(Math.abs(x - 0.5), Math.abs(y - 0.5) * 0.8) - 0.15 * Math.min(1, b.score) - 0.2 * Math.max(b.w, b.h); if (d < bd) { bd = d; best = b; } }
     return best;
   }
+  // Without a motion sensor: which way up do people look clearest? Returns the best score for each quarter turn.
+  upright(src, w, h) { return [0, 1, 2, 3].map(q => this.scan(src, q & 1 ? h : w, q & 1 ? w : h, null, q).reduce((a, b) => Math.max(a, b.score), 0)); }
   zoomed(k) {                                // the picture was just enlarged k times
     this.hfov /= k; const T = this.target; this.seen = []; if (!T) return;
     T.x = 0.5 + (T.x - 0.5) * k; T.y = 0.5 + (T.y - 0.5) * k; T.vx *= k; T.vy *= k; T.w *= k; T.h *= k; T.size *= k; this.others = []; this.maybe = null;
@@ -264,9 +285,9 @@ export class Follower {
   // cpu: where the browser keeps that copy. Which one is faster depends on the phone, so the page tries both.
   setLook(cpu) { this.look = canvas(LOOK, LOOK, cpu ? { willReadFrequently: true } : undefined); this.data = null; }
   // Look at a square part of the picture (cx, cy, side in pixels), enlarged for the detector. No square: whole picture.
-  scan(src, W, H, sq) {
+  scan(src, W, H, sq, q = this.quarter) {
     const s = sq && Math.min(sq.side, W, H), x = sq ? clamp(sq.cx - s / 2, 0, W - s) : 0, y = sq ? clamp(sq.cy - s / 2, 0, H - s) : 0, w = sq ? s : W, h = sq ? s : H;
-    this.look.drawImage(src, x, y, w, h, 0, 0, LOOK, LOOK); this.data = null;
+    drawUpright(this.look, src, q, W, H, x, y, w, h, LOOK, LOOK); this.data = null;
     return this.detect(this.look.canvas).map(b => ({ x: (x + b.x * w) / W, y: (y + b.y * h) / H, w: b.w * w / W, h: b.h * h / H, score: b.score, at: b }));
   }
   pixels() { return this.data ??= this.look.getImageData(0, 0, LOOK, LOOK).data; }
@@ -401,7 +422,75 @@ export class Follower {
   }
 }
 
-/* ---------- 4. App ---------- */
+/* ---------- 4. Repairing recordings ---------- */
+// The iPhone films evenly, but while the page is busy it stamps frames in bunches (2-3 at once, then a pause), which looks laggy.
+// It also stores the picture sideways if the phone sat sideways. Both are only notes in the file, so correct the notes, not the picture.
+// blob: the recording, turn: quarter turns clockwise the world is rotated in it. Returns {blob, info}; the original if unsure.
+export function evenTimes(t) {               // t: ticks. Fit an even clock through the stamps; follow slowly if the rate changes
+  const n = t.length; if (n < 8) return null;
+  const line = (a, b) => { let sx = 0, sy = 0, xx = 0, xy = 0; const m = b - a; for (let i = a; i < b; i++) { sx += i; sy += t[i]; } sx /= m; sy /= m; for (let i = a; i < b; i++) { xx += (i - sx) ** 2; xy += (i - sx) * (t[i] - sy); } const k = xy / xx; return [k, sy - k * sx]; };
+  const [k, o] = line(0, n); if (!(k > 0)) return null; let far = 0; for (let i = 0; i < n; i++) far = Math.max(far, Math.abs(t[i] - o - k * i));
+  const out = []; for (let i = 0; i < n; i++) { let v = o + k * i; if (far > 6 * k) { const [a, b] = line(Math.max(0, i - 20), Math.min(n, i + 21)); v = b + a * i; } out.push(v); }
+  const from = Math.max(0, out[0]), back = from - out[0]; let last = -1; return out.map(v => last = Math.max(last + 1, Math.round(v + back)));
+}
+export async function repairClip(blob, turn = 0) {
+  const parts = [], frags = [], read = async (a, b) => new DataView(await blob.slice(a, b).arrayBuffer()), name = (v, o) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+  const boxes = (v, a, b) => { const l = []; while (a + 8 <= b) { const n = v.getUint32(a); if (n < 8 || a + n > b) throw Error('odd file'); l.push({ type: name(v, a + 4), at: a, end: a + n }); a += n; } return l; };
+  let track = 0, scale = 0, usual = 0, info = '';
+  for (let at = 0; at < blob.size;) {
+    const h = await read(at, at + 16), type = name(h, 4); let n = h.getUint32(0); if (n === 1) n = h.getUint32(8) * 2 ** 32 + h.getUint32(12); if (n === 0) n = blob.size - at; if (n < 8) throw Error('odd file');
+    if (type === 'moov') {
+      const v = await read(at, at + n), top = boxes(v, 8, n);
+      for (const tr of top.filter(b => b.type === 'trak')) {
+        const kids = boxes(v, tr.at + 8, tr.end), tk = kids.find(b => b.type === 'tkhd'), md = boxes(v, kids.find(b => b.type === 'mdia').at + 8, kids.find(b => b.type === 'mdia').end), hd = md.find(b => b.type === 'hdlr'), mh = md.find(b => b.type === 'mdhd');
+        if (name(v, hd.at + 16) !== 'vide') continue;
+        const v1 = v.getUint8(tk.at + 8); track = v.getUint32(tk.at + (v1 ? 28 : 20)); scale = v.getUint32(mh.at + (v.getUint8(mh.at + 8) ? 28 : 20));
+        const m = tk.end - 44, a = v.getInt32(m) >> 16, b = v.getInt32(m + 4) >> 16, w = v.getUint32(m + 36), ht = v.getUint32(m + 40), now = a === 1 ? 0 : b === 1 ? 1 : a === -1 ? 2 : 3, to = (now - turn + 4) % 4;
+        if (to !== now) { [[1, 0, 0, 1, 0, 0], [0, 1, -1, 0, ht, 0], [-1, 0, 0, -1, w, ht], [0, -1, 1, 0, 0, w]][to].forEach((x, i) => v.setInt32(m + [0, 4, 12, 16, 24, 28][i], i < 4 ? x << 16 : x)); info += `turned upright (${now} to ${to})`; }
+      }
+      const ex = top.find(b => b.type === 'mvex'); if (ex) for (const b of boxes(v, ex.at + 8, ex.end)) if (b.type === 'trex' && v.getUint32(b.at + 12) === track) usual = v.getUint32(b.at + 20);
+      parts.push(v.buffer);
+    } else if (type === 'moof') { const f = { v: await read(at, at + n), n, slot: parts.length }; frags.push(f); parts.push(f.v.buffer); }
+    else if (type !== 'mfra' && type !== 'sidx') parts.push(blob.slice(at, at + n));   // those two are only indexes, and would be wrong afterwards
+    at += n;
+  }
+  if (!track) return { blob, info: 'no video track' };
+  const done = extra => ({ blob: new Blob(parts, { type: blob.type }), info: [info, extra].filter(Boolean).join(', ') || 'nothing to repair' });
+  // collect every frame's time stamp
+  const times = []; let sound = false;
+  for (const f of frags) {
+    f.runs = []; f.all = [];
+    for (const tf of boxes(f.v, 8, f.n).filter(b => b.type === 'traf')) {
+      const kids = boxes(f.v, tf.at + 8, tf.end), th = kids.find(b => b.type === 'tfhd'), fl = f.v.getUint32(th.at + 8) & 0xffffff, mine = f.v.getUint32(th.at + 12) === track; if (fl & 1) return done('time stamps left alone');
+      let dur = usual; if (fl & 8) dur = f.v.getUint32(th.at + 16 + (fl & 2 ? 4 : 0)); const td = kids.find(b => b.type === 'tfdt'); if (mine && !td) return done('time stamps left alone');
+      let t = 0; if (mine) { f.tf = tf; f.td = td; t = f.v.getUint8(td.at + 8) ? f.v.getUint32(td.at + 12) * 2 ** 32 + f.v.getUint32(td.at + 16) : f.v.getUint32(td.at + 12); }
+      for (const r of kids.filter(b => b.type === 'trun')) {
+        const rf = f.v.getUint32(r.at + 8), n = f.v.getUint32(r.at + 12), head = 16 + (rf & 1 ? 4 : 0) + (rf & 4 ? 4 : 0), step = 4 * [0x100, 0x200, 0x400, 0x800].filter(k => rf & k).length; f.all.push({ r, rf });
+        if (mine) { f.runs.push({ r, rf, n, head, step, first: times.length }); for (let i = 0; i < n; i++) { times.push(t); t += rf & 0x100 ? f.v.getUint32(r.at + head + i * step) : dur; } }
+      }
+    }
+  }
+  const even = times.length && evenTimes(times); if (!even) return done(times.length ? 'too short to even out' : '');
+  let worst = 0, before = 0; for (let i = 1; i < times.length; i++) { before = Math.max(before, times[i] - times[i - 1]); worst = Math.max(worst, even[i] - even[i - 1]); }
+  if (before <= worst * 1.2) return done('already even');
+  // write the new stamps: every run gets one duration per frame, so this part of the file may grow a little
+  for (const f of frags) if (f.tf) {
+    const v = f.v, grow = f.runs.reduce((a, q) => a + (q.rf & 0x100 ? 0 : 4 * q.n), 0), out = new DataView(new ArrayBuffer(f.n + grow)), src = new Uint8Array(v.buffer), dst = new Uint8Array(out.buffer); let from = 0, to = 0; const moved = [];
+    const copy = end => { dst.set(src.subarray(from, end), to); moved.push([from, end, to - from]); to += end - from; from = end; }, place = a => a + moved.find(m => a >= m[0] && a < m[1])[2];
+    for (const q of f.runs) {
+      const a = q.r.at; copy(a + q.head);
+      for (let i = 0; i < q.n; i++) { const k = q.first + i; out.setUint32(to, k + 1 < even.length ? even[k + 1] - even[k] : even[k] - even[k - 1]); to += 4; const s = a + q.head + i * q.step, skip = q.rf & 0x100 ? 4 : 0; dst.set(src.subarray(s + skip, s + q.step), to); to += q.step - skip; }
+      from = q.r.end; const p = place(a); out.setUint32(p, q.r.end - a + (q.rf & 0x100 ? 0 : 4 * q.n)); out.setUint32(p + 8, q.rf | 0x100);
+    }
+    copy(f.n); out.setUint32(0, f.n + grow); out.setUint32(place(f.tf.at), f.tf.end - f.tf.at + grow);
+    if (f.runs.length) { const p = place(f.td.at), t = even[f.runs[0].first]; if (v.getUint8(f.td.at + 8)) { out.setUint32(p + 12, Math.floor(t / 2 ** 32)); out.setUint32(p + 16, t >>> 0); } else out.setUint32(p + 12, t); }
+    for (const { r, rf } of f.all) if (rf & 1) { const p = place(r.at) + 16; out.setInt32(p, out.getInt32(p) + grow); }
+    parts[f.slot] = out.buffer;
+  }
+  const ms = v => (v / scale * 1000).toFixed(0); return done(`${times.length} frames evened out, longest gap ${ms(before)} to ${ms(worst)} ms`);
+}
+
+/* ---------- 5. App ---------- */
 const $ = id => document.getElementById(id);
 const video = $('video'), overlay = $('overlay'), g = overlay.getContext('2d');
 const T0 = performance.now(), log = [];
@@ -514,7 +603,7 @@ setInterval(pump, 30);
 /* Check directions: turn a little, watch which way the picture moves */
 const small = canvas(96, 54, { willReadFrequently: true });
 function glance() {
-  small.drawImage(video, 0, 0, 96, 54); const d = small.getImageData(0, 0, 96, 54).data, o = new Float32Array(96 * 54);
+  const [W, H] = size(); drawUpright(small, video, follower.quarter, W, H, 0, 0, W, H, 96, 54); const d = small.getImageData(0, 0, 96, 54).data, o = new Float32Array(96 * 54);
   for (let i = 0; i < o.length; i++) o[i] = d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]; return o;
 }
 // How far picture b moved compared with a, in small pixels (with fractions), searching around (cx, cy)
@@ -529,40 +618,52 @@ export function pictureShift(a, b, cx = 0, cy = 0, R = 6, W = 96, H = 54) {
   const part = (l, r) => l < 1e9 && r < 1e9 && l + r > 2 * best ? clamp((l - r) / (2 * (l + r - 2 * best)), -0.5, 0.5) : 0;
   return [bx + part(miss(bx - 1, by), miss(bx + 1, by)), by + part(miss(bx, by - 1), miss(bx, by + 1))];
 }
-async function nudge(yaw, pitch) {           // turn one way and back, and write down how the picture moved
-  const HALF = 900, a = glance(), list = []; let x = 0, y = 0, far = [0, 0]; const from = performance.now(); hold = { yaw, pitch }; pump(true);
+const angles = () => { const p = kinds.get('04:05')?.last; return p?.length > 5 ? [0, 2, 4].map(i => ((p[i] | p[i + 1] << 8) << 16 >> 16) / 10).join('/') : '?'; };   // what the gimbal itself reports
+async function nudge(yaw, pitch) {           // turn one way and back, and write down how the picture moved, in degrees
+  const HALF = 900, a = glance(), list = [], [W, H] = size(), deg = follower.hfov / Math.max(W, H), kx = deg * W / 96, ky = deg * H / 54, R = Math.ceil(2.5 / Math.min(kx, ky)) + 3, said = [angles()]; let x = 0, y = 0, far = [0, 0]; const from = performance.now(); hold = { yaw, pitch }; pump(true);
   for (let t = 0, back = false; t < 2 * HALF + 500;) {
     await wait(25); t = performance.now() - from;
-    if (t >= HALF && !back) { back = true; hold = { yaw: -yaw, pitch: -pitch }; pump(true); }
+    if (t >= HALF && !back) { back = true; said.push(angles()); hold = { yaw: -yaw, pitch: -pitch }; pump(true); }
     if (t >= 2 * HALF && hold) hold = null;
-    const at = performance.now() - from; [x, y] = pictureShift(a, glance(), x, y, Math.round(6 * zoom)); list.push([at / 1000, x, y]);
-    if (Math.hypot(x, y) > Math.hypot(...far)) far = [x, y];
+    const at = performance.now() - from; [x, y] = pictureShift(a, glance(), x, y, Math.min(16, R)); list.push([at / 1000, x * kx, y * ky]);
+    if (Math.hypot(x * kx, y * ky) > Math.hypot(...far)) far = [x * kx, y * ky];
   }
-  hold = null; await wait(300); return { far, list, half: HALF / 1000 };
+  hold = null; await wait(300); said.push(angles()); return { far, list, half: HALF / 1000, said };
 }
-function learnAxis(name, r, speed, k) {      // k: 1 = left/right, 2 = up/down
-  const deg = follower.hfov / Math.max(video.videoWidth, video.videoHeight) * (video.videoWidth / 96), m = fitMotor(r.list.map(q => [q[0], q[k] * deg]), speed, r.half); if (!m) return;
+// Which way did the picture go? 0 left, 1 up, 2 right, 3 down, or null if it hardly moved or went slanted
+export const heading = ([x, y]) => Math.max(Math.abs(x), Math.abs(y)) < 4 || Math.max(Math.abs(x), Math.abs(y)) < 1.7 * Math.min(Math.abs(x), Math.abs(y)) ? null : Math.abs(x) > Math.abs(y) ? x < 0 ? 0 : 2 : y < 0 ? 1 : 3;
+// Turning right should move the scene left, turning up should move it down. If both are off by the same quarter turn, the picture is turned.
+// p, u: headings for "right" and "up". sure: the motion sensor says the picture is already upright (or half a turn off at most).
+export function readCheck(p, u, sure) {
+  const a = p, b = u === null ? null : (u + 1) % 4;      // quarter turns that explain each one
+  if (a === null || b === null) return null; if ((a - b) % 2) return null;
+  if (a % 2 === 0 && sure) return { turn: 0, revPan: a === 2, revTilt: b === 2 };
+  if (a === b) return { turn: a, revPan: false, revTilt: false };
+  const turn = a === 0 || a === 1 ? a : b; return { turn, revPan: a !== turn, revTilt: b !== turn };   // one of the two motors is wired the other way round
+}
+function learnAxis(name, r, speed, k, turn) { // k: 1 = left/right, 2 = up/down
+  const back = ([t, x, y]) => [[t, x, y], [t, y, -x], [t, -x, -y], [t, -y, x]][turn], m = fitMotor(r.list.map(q => { const v = back(q); return [v[0], v[k]]; }), speed, r.half); if (!m) return;
   m.scale = Math.abs(m.scale); const good = m.miss < 1.6 && m.scale > 0.4 && m.scale < 2.2;
   note(`${name}: answers after ${m.lag.toFixed(2)} s, motor ${m.motor.toFixed(2)} s, speed x${m.scale.toFixed(2)}, misfit ${m.miss.toFixed(1)} deg, ${r.list.length} looks${good ? '' : ', not used'}`);
   store(name, good ? { lag: +m.lag.toFixed(3), motor: +Math.max(0.03, m.motor).toFixed(3), scale: +m.scale.toFixed(3) } : null);
 }
 $('check').onclick = async () => {
   if (!stream || !writeChar || checking) return say(!stream ? 'Start the camera first.' : 'Connect the gimbal first.');
-  checking = true; stopAll(); buttons(); $('panel').hidden = true;
+  stopAll(); checking = true; buttons(); $('panel').hidden = true;
   say('Checking directions. Keep the handle still and point at something with detail…'); await wait(700);
   const flip = (id, v) => { $(id).checked = v; store(id, v); };
-  store('proven', false); flip('revPan', false); flip('revTilt', false);
-  const p = await nudge(25, 0), u = await nudge(0, 18), [px, py] = p.far, [tx, ty] = u.far; checking = false; freeAt = performance.now();
-  note(`directions: right moved picture ${px.toFixed(0)},${py.toFixed(0)}; up moved picture ${tx.toFixed(0)},${ty.toFixed(0)}`);
-  const okPan = Math.abs(px) >= 5 && Math.abs(px) > Math.abs(py), okTilt = Math.abs(ty) >= 4 && Math.abs(ty) > Math.abs(tx);
-  if (okPan) flip('revPan', px > 0);         // camera turns right: the scene moves left
-  if (okTilt) flip('revTilt', ty < 0);       // camera turns up: the scene moves down
-  if (okPan) learnAxis('pan', p, 25, 1); if (okTilt) learnAxis('tilt', u, 18, 2); apply();
-  if (okPan && okTilt) store('checked', true);
-  say(okPan && okTilt ? 'Directions set. Tap Follow, or tap a person. Drag to aim.'
-    : okPan ? 'Left/right is set, but up/down was unclear. Try again facing something with more detail.'
-    : okTilt ? 'Up/down is set, but left/right was unclear. Try again facing something with more detail.'
-    : "I couldn't see the gimbal move. Check that it's balanced and on, face something with detail, and try again.");
+  store('checked', false); flip('revPan', false); flip('revTilt', false);
+  const p = await nudge(25, 0), u = await nudge(0, 18), f = v => v.far.map(n => n.toFixed(0)).join(','); checking = false; freeAt = performance.now();
+  note(`directions: right moved picture ${f(p)}; up moved picture ${f(u)} deg; gimbal says ${p.said.join(' ')} and ${u.said.join(' ')}`);
+  const live = performance.now() - sensedAt < 3000 && sensed !== null, r = readCheck(heading(p.far), heading(u.far), live);
+  if (r) {
+    flip('revPan', r.revPan); flip('revTilt', r.revTilt); learnAxis('pan', p, 25, 1, r.turn); learnAxis('tilt', u, 18, 2, r.turn);
+    if (r.turn) { setTurn(follower.quarter + r.turn, 'direction check'); if (live) store('fix', ((saved.fix || 0) + r.turn) % 4); } store('turn', follower.quarter); store('checked', true); apply();
+  }
+  const moved = v => Math.hypot(...v.far) >= 4;
+  say(r ? 'Directions set. Tap Follow, or tap a person. Drag to aim.' : moved(p) && moved(u) ? 'I saw it move, but not clearly enough to tell the directions. Hold the handle still and try again.'
+    : moved(p) || moved(u) ? `I only saw it move ${moved(p) ? 'left and right' : 'up and down'}. Face something with more detail and try again.`
+    : "I couldn't see the picture move. Face something with detail and try again. If the gimbal doesn't turn at all, press its power button once.");
   buttons();
 };
 
@@ -591,7 +692,7 @@ setInterval(() => {
 async function startCamera(plain) {
   plain = plain === true;
   if (recorder) return say('Stop recording before changing the camera.');
-  if (opening) return; opening = true; stopAll(); $('camera').disabled = true; say('Starting the camera…');
+  if (opening) return; opening = true; stopAll(); $('camera').disabled = true; say('Starting the camera…'); await askTilt();
   try {
     if (stream && zoom !== 1) try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: base }] }); } catch {}
     stream?.getTracks().forEach(t => t.stop());
@@ -623,7 +724,7 @@ async function startCamera(plain) {
 }
 // Which way of copying the camera picture is faster on this phone? Try both on the real picture.
 async function pace() {
-  const W = video.videoWidth, H = video.videoHeight; if (!W) return; swapping = true; const res = [];
+  const [W, H] = size(); if (!W) return; swapping = true; const res = [];
   try {
     for (const cpu of [false, true]) {
       follower.setLook(cpu); const ms = [];
@@ -703,9 +804,10 @@ function count(meta) {
 const quality = () => { const w = video.videoWidth, h = video.videoHeight, short = Math.min(w, h), f = stream?.getVideoTracks()[0]?.getSettings?.().frameRate; return w ? `${short >= 2160 ? '4K' : short + 'p'}${f ? ` ${Math.round(f)} fps` : ''}` : ''; };
 function tick() {
   next();
-  const W = video.videoWidth, H = video.videoHeight, now = performance.now(), active = follower.target || follower.want;
+  const [W, H] = size(), now = performance.now(), active = follower.target || follower.want;
   if (!stream || !W || swapping || checking || now - lastRun < (active ? 24 : armed && $('hands').checked || now - touched < 60000 ? 80 : 250) || (video.currentTime === seenTime && now - lastRun < 1000)) return;
   seenTime = video.currentTime; const dt = (now - lastRun) / 1000; lastRun = now;
+  if (!active && voteTurn(now)) return;
   let event; follower.steering = !!writeChar; if (!active) handsFree(now);
   try { event = follower.frame(video, W, H, now / 1000); errors = 0; } catch (e) {
     note('detection: ' + why(e));
@@ -713,10 +815,10 @@ function tick() {
     return;
   }
   lastDetect = performance.now(); if (active) { work += (lastDetect - now - work) * (work ? 0.1 : 1); tuneDelay(); if (follower.target) pump(true); } if (active) { fps += (1 / Math.max(dt, 0.001) - fps) * 0.1; frames++; if (dt < 2) slowest = Math.max(slowest * 0.98, dt); }
-  watchSteering(event, now);
+  watchSteering(event, now); if (event === 'locked' && !follower.target) return;
   if (event === 'locked') { say(!writeChar ? 'Following on screen only. Connect the gimbal to make it turn.' : saved.checked ? 'Following.' : 'Following. If it turns the wrong way, tap Stop, then Check directions.'); if ($('autoRec').checked && !recorder) startRecording(true); }
   if (event === 'nobody') say("I can't see a person there. Tap right on them, or get a bit closer.");
-  if (event === 'lost') say(writeChar && !saved.proven && now - ride?.t < 4000 && Math.abs(leftBy) > 15 && leftBy * follower.pan.cmd > 0 ? 'Lost them. If the camera turned away from them, tap Check directions again in Settings.' : 'Lost them. Looking…');
+  if (event === 'lost') say(writeChar && !saved.checked && now - ride?.t < 4000 && Math.abs(leftBy) > 15 && leftBy * follower.pan.cmd > 0 ? 'Lost them. If the camera turned away from them, tap Check directions again in Settings.' : 'Lost them. Looking…');
   if (event === 'found') say('Found them again.');
   if (event === 'gone') { say($('hands').checked && armed ? 'Lost them. Waiting for someone in the middle.' : 'Lost them. Tap Follow or tap the person to start again.'); if (recorder?.auto) finish(); }
   if (frames > 60 && fps < 7 && !slowSaid && follower.target) { slowSaid = true; say('Following is running slowly on this phone. Choose 1080p, 30 fps in Settings, close other apps and let the phone cool down.'); }
@@ -742,9 +844,14 @@ function handsFree(now) {                    // someone who stays in the middle 
 /* Remember how well the steering did, for the report */
 let ride = null, rides = [], leftBy = 0;
 function watchSteering(event, now) {
-  const T = follower.target, W = video.videoWidth, H = video.videoHeight, deg = follower.hfov / Math.max(W, H);
+  const T = follower.target, [W, H] = size(), deg = follower.hfov / Math.max(W, H);
   if (event === 'locked') { rideOver(); ride = { t: now, last: now, turned: 0, off: [], trail: [], lost: 0, next: 0 }; }
   if (!ride) return; if (event === 'lost') ride.lost++;
+  if (T && T.lostFor === 0 && writeChar && !saved.checked) {   // directions never confirmed: stop if steering makes it worse instead of better
+    const e = [(T.x - 0.5) * W * deg, (0.5 - T.y) * H * deg], m = Math.hypot(...e), z = ride.wild ??= { m, t: now, last: now, push: 0, n: 0 }; z.push += (follower.out.yaw * e[0] + follower.out.pitch * e[1]) / Math.max(m, 1) * Math.min(0.2, (now - z.last) / 1000); z.last = now;
+    if (z.push > 6 && m > z.m + 5) { stopAll('Stopped: the camera turned away from them. Tap Check directions.'); return; }
+    if (now - z.t > 1000) ride.wild = { m, t: now, last: now, push: 0 };
+  }
   if (T && T.lostFor === 0) {
     const x = (T.x - 0.5) * W * deg, y = (0.5 - T.y) * H * deg; if (now - ride.t > 1000) ride.off.push(Math.abs(x)); if (ride.off.length > 5000) ride.off.splice(0, 1000);
     leftBy = x; ride.turned += Math.abs(follower.out.yaw) * Math.min(0.2, (now - ride.last) / 1000); ride.last = now; if (now > ride.next) { ride.next = now + 200; ride.trail.push(`${((now - ride.t) / 1000).toFixed(1)} ${x.toFixed(0)} ${y.toFixed(0)} ${follower.out.yaw.toFixed(0)} ${follower.out.pitch.toFixed(0)}`); if (ride.trail.length > 100) ride.trail.shift(); }
@@ -752,27 +859,57 @@ function watchSteering(event, now) {
 }
 function rideOver() {
   if (!ride) return; const o = ride.off.sort((a, b) => a - b), at = q => (o[Math.floor(o.length * q)] ?? 0).toFixed(1);
-  note(`followed ${((performance.now() - ride.t) / 1000).toFixed(0)} s, off centre typical ${at(.5)} worst ${at(.95)} deg, lost ${ride.lost} times, ${fps.toFixed(0)} checks/s, delay ${follower.pan.delay.toFixed(2)}${writeChar ? '' : ', no gimbal'}`); if (writeChar && ride.turned > 40 && performance.now() - ride.t > 8000 && at(.5) < 10) store('proven', true);   // the directions are clearly right
+  note(`followed ${((performance.now() - ride.t) / 1000).toFixed(0)} s, off centre typical ${at(.5)} worst ${at(.95)} deg, lost ${ride.lost} times, ${fps.toFixed(0)} checks/s, delay ${follower.pan.delay.toFixed(2)}${writeChar ? '' : ', no gimbal'}`);
   rides.push(ride.trail); if (rides.length > 2) rides.shift(); ride = null;
 }
 function stopAll(text) {
   rideOver(); follower.stop(); hold = null; if (text) say(text); buttons(); }
 $('stop').onclick = () => { const h = $('hands').checked; armed = false; if (recorder?.auto) finish(); stopAll(h ? 'Stopped. Hands-free is paused until you tap Follow.' : 'Stopped. Tap Follow, or tap a person.'); };
 
+/* Which way up is the phone? In the gimbal it usually sits sideways, but the page may still be upright (rotation lock). */
+const size = () => { const w = video.videoWidth, h = video.videoHeight; return follower.quarter & 1 ? [h, w] : [w, h]; };   // of the upright picture
+const canTurn = () => !recorder && !checking && !follower.target && !follower.want && !finger;
+function setTurn(q, how) {
+  q = (q % 4 + 4) % 4; if (q === follower.quarter) return; follower.quarter = q; follower.seen = []; $('stage').className = q ? 'q' + q : ''; if (!q) $('stage').removeAttribute('class');
+  note(`picture turned ${q * 90} deg (${how})`);
+}
+let sensed = null, sensedAt = -1e9, leaning = null, votes = [0, 0, 0, 0], voteAt = 0;
+function onTilt(e) {                         // gravity, from the phone's motion sensor
+  if (e.beta === null || e.beta === undefined) return; const k = Math.PI / 180, b = e.beta * k, c = e.gamma * k, x = -Math.cos(b) * Math.sin(c), y = Math.sin(b);   // where "up" is on the phone
+  const now = performance.now(); sensedAt = now; if (Math.hypot(x, y) < 0.5 || Math.max(Math.abs(x), Math.abs(y)) < 1.4 * Math.min(Math.abs(x), Math.abs(y))) { leaning = null; return; }   // pointing steeply up or down: can't tell
+  const phone = Math.abs(y) > Math.abs(x) ? y > 0 ? 0 : 2 : x > 0 ? 1 : 3, page = Math.round((window.orientation ?? screen.orientation?.angle ?? 0) / 90), q = ((phone - page) % 4 + 4) % 4;
+  if (!leaning || leaning.q !== q) leaning = { q, t: now }; else if (now - leaning.t > 500) { sensed = q; if (canTurn()) setTurn(q + (saved.fix || 0), 'motion sensor'); }
+}
+let asked = false;
+async function askTilt() {                   // has to be called straight from a tap
+  if (asked) return; asked = true; const D = window.DeviceOrientationEvent; if (!D) return note('no motion sensor');
+  try { if (D.requestPermission) note('motion sensor: ' + await Promise.race([D.requestPermission(), wait(20000)])); } catch (e) { note('motion sensor: ' + why(e)); asked = false; }
+  addEventListener('deviceorientation', onTilt);
+}
+function voteTurn(now) {                     // no motion sensor: people look clearest the right way up
+  if (now - sensedAt < 3000 || now - voteAt < 1000 || !canTurn() || hold) return false; voteAt = now;
+  const s = follower.upright(video, video.videoWidth, video.videoHeight), q = follower.quarter; votes = votes.map((v, i) => v * 0.6 + s[i]); const best = votes.indexOf(Math.max(...votes));
+  if (best !== q && s[best] > 0.4 && votes[best] > votes[q] + 0.6) { setTurn(best, 'people look upright this way'); store('turn', best); } return true;
+}
+$('turn').onclick = () => { if (!canTurn()) return say('Stop following and recording first.'); const q = (follower.quarter + 1) % 4; setTurn(q, 'by hand'); if (performance.now() - sensedAt < 3000 && sensed !== null) store('fix', ((q - sensed) % 4 + 4) % 4); store('turn', q); votes = [0, 0, 0, 0]; };
+if (saved.turn) setTurn(saved.turn, 'as last time');
+// A finger on the glass, in upright picture coordinates
+const touchAt = e => { const x = e.clientX, y = e.clientY, w = innerWidth, h = innerHeight; return [[x, y], [y, w - x], [w - x, h - y], [h - y, x]][follower.quarter]; };
+
 /* Touch: tap a person to follow, drag to aim */
 let finger = null;
 const view = (W, H) => { const w = overlay.clientWidth, h = overlay.clientHeight, s = Math.min(w / W, h / H); return { s, ox: (w - W * s) / 2, oy: (h - H * s) / 2, w, h }; };
 export function aimSpeed(px) { const a = Math.max(0, Math.abs(px) - 14) / 130; return Math.sign(px) * Math.min(100, 12 * Math.min(1, a * 6) + 88 * a * a); } // gentle near the start, fast further out
-overlay.addEventListener('pointerdown', e => { if (finger || !stream || checking) return; finger = { id: e.pointerId, x: e.offsetX, y: e.offsetY, nx: e.offsetX, ny: e.offsetY, aim: false }; try { overlay.setPointerCapture(e.pointerId); } catch {} });
+overlay.addEventListener('pointerdown', e => { if (finger || !stream || checking) return; const [x, y] = touchAt(e); finger = { id: e.pointerId, x, y, nx: x, ny: y, aim: false }; try { overlay.setPointerCapture(e.pointerId); } catch {} });
 overlay.addEventListener('pointermove', e => {
-  if (e.pointerId !== finger?.id) return; const f = finger; f.nx = e.offsetX; f.ny = e.offsetY; const dx = f.nx - f.x, dy = f.ny - f.y;
+  if (e.pointerId !== finger?.id) return; const f = finger; [f.nx, f.ny] = touchAt(e); const dx = f.nx - f.x, dy = f.ny - f.y;
   if (!f.aim && Math.hypot(dx, dy) > 14) { f.aim = true; stopAll(writeChar ? 'Aiming. Drag further to turn faster, let go to stop.' : 'Connect the gimbal to aim by dragging.'); }
   if (f.aim) hold = { yaw: aimSpeed(dx), pitch: -aimSpeed(dy) * 0.7 };
 });
 const lift = e => {
   if (e.pointerId !== finger?.id) return; const f = finger; finger = null; hold = null;
   if (f.aim || e.type !== 'pointerup' || !detector) { if (f.aim && writeChar) say(ready()); return; }
-  const W = video.videoWidth, H = video.videoHeight, v = view(W, H), x = (f.x - v.ox) / v.s / W, y = (f.y - v.oy) / v.s / H;
+  const [W, H] = size(), v = view(W, H), x = (f.x - v.ox) / v.s / W, y = (f.y - v.oy) / v.s / H;
   if (x < 0 || y < 0 || x > 1 || y > 1) return;
   armed = $('hands').checked; follower.select(x, y); say('Looking there…'); buttons();
 };
@@ -799,7 +936,7 @@ function startRecording(auto) {
   const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)), s = stream.getVideoTracks()[0].getSettings?.() || {};
   const rate = (video.videoHeight * video.videoWidth > 3e6 ? 40e6 : 16e6) * ((s.frameRate || 30) > 40 ? 1.5 : 1); let r;
   try { r = new MediaRecorder(stream, { ...(type && { mimeType: type }), videoBitsPerSecond: rate, audioBitsPerSecond: 128e3 }); } catch (e) { return say(`Can't record here (${why(e)}).`); }
-  const me = { r, chunks: [], size: 0, from: performance.now(), asked: false, type, auto, id: Date.now(), waiting: 0 };
+  const me = { r, chunks: [], size: 0, from: performance.now(), asked: false, type, auto, id: Date.now(), waiting: 0, turn: follower.quarter };
   r.ondataavailable = e => {
     if (!e.data.size) return; me.chunks.push(e.data); const was = me.size; me.size += e.data.size; me.last = performance.now(); rescueCopy(me, e.data);
     if (was < 5e8 && me.size >= 5e8) say('This clip is getting big. Stop and save it soon.');
@@ -813,7 +950,7 @@ function startRecording(auto) {
 async function rescueCopy(me, data) {
   if (me.noCopy) return; if (me.waiting > 4) { me.noCopy = true; return note('safety copy too slow, stopped'); }
   me.waiting++; const n = me.chunks.length;
-  try { await box('readwrite', s => s.put({ data, type: me.type }, [me.id, n]), 'film'); } catch (e) { me.noCopy = true; note('no safety copy: ' + why(e)); }
+  try { await box('readwrite', s => s.put({ data, type: me.type, turn: me.turn }, [me.id, n]), 'film'); } catch (e) { me.noCopy = true; note('no safety copy: ' + why(e)); }
   me.waiting--;
 }
 const dropCopy = id => box('readwrite', s => s.delete(IDBKeyRange.bound([id, 0], [id, 1e9])), 'film').catch(() => {});
@@ -821,21 +958,23 @@ let orphans = [];
 const mine = Date.now(); box('readonly', s => s.getAllKeys(), 'film').then(k => { orphans = [...new Set((k || []).map(q => q[0]))].filter(id => id < mine); if (orphans.length) { say('A clip from last time was not saved. Tap Get back unsaved clip.'); buttons(); } }).catch(() => {});
 $('rescue').onclick = async () => {
   $('rescue').disabled = true;
-  for (const id of orphans) try { const p = await box('readonly', s => s.getAll(IDBKeyRange.bound([id, 0], [id, 1e9])), 'film'); if (p.length) clips.push(pack(p.map(q => q.data), p[0].type, id)); } catch (e) { note('rescue: ' + why(e)); }
+  for (const id of orphans) try { const p = await box('readonly', s => s.getAll(IDBKeyRange.bound([id, 0], [id, 1e9])), 'film'); if (p.length) clips.push(await pack(p.map(q => q.data), p[0].type, id, p[0].turn)); } catch (e) { note('rescue: ' + why(e)); }
   note(`rescued ${orphans.length}`); orphans = []; $('rescue').disabled = false; say(clips.length ? 'Got it back. Tap Save.' : "That clip couldn't be read."); buttons();
 };
-function pack(chunks, type, id) {
-  const mime = (type || 'video/mp4').split(';')[0], f = new File(chunks, `ride-${new Date(id).toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${mime.includes('webm') ? 'webm' : 'mp4'}`, { type: mime }); f.id = id; return f;
+async function pack(chunks, type, id, turn = 0) {
+  const mime = (type || 'video/mp4').split(';')[0], ext = mime.includes('webm') ? 'webm' : 'mp4'; let blob = new Blob(chunks, { type: mime });
+  if (ext === 'mp4') try { const r = await repairClip(blob, turn); blob = r.blob; note('repair: ' + r.info); } catch (e) { note('not repaired: ' + why(e)); }
+  const f = new File([blob], `ride-${new Date(id).toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${ext}`, { type: mime }); f.id = id; return f;
 }
 function finish() {
   const me = recorder; if (me.asked) return; me.asked = true; note('stop pressed, recorder was ' + me.r.state);
   try { if (me.r.state !== 'inactive') { me.r.stop(); setTimeout(() => keepClip(me), 4000); return; } } catch (e) { note('stop: ' + why(e)); }
   keepClip(me);
 }
-function keepClip(me) {                      // runs once per recording, even if iOS ended it by itself
+async function keepClip(me) {                      // runs once per recording, even if iOS ended it by itself
   if (me.done) return; me.done = true; if (recorder === me) recorder = null;
   const mime = me.r.mimeType || me.type, sec = ((me.asked ? performance.now() : me.last || performance.now()) - me.from) / 1000;
-  if (me.chunks.length) clips.push(pack(me.chunks, mime, me.id));
+  buttons(); if (me.chunks.length) clips.push(await pack(me.chunks, mime, me.id, me.turn));
   const mb = clips.reduce((a, c) => a + c.size, 0) / 1e6; note(`clip ${clock(sec)} ${mime}, ${mb.toFixed(0)} MB waiting${me.asked ? '' : ', ended by itself'}`);
   say(!me.chunks.length ? 'Nothing was recorded. Try again.' : !me.asked ? `The recording stopped by itself after ${clock(sec)}. That part is kept. Tap Save.`
     : mb > 700 ? `Clip ready. ${mb.toFixed(0)} MB is waiting, so save now before you film more.` : me.auto && armed ? `Clip kept (${clips.length} to save). Waiting for the next rider in the middle.`
@@ -861,7 +1000,7 @@ function buttons() {
   const cam = !!stream, gim = !!writeChar, busyNow = !!(follower.target || follower.want), rec = !!recorder, show = (id, v) => { $(id).hidden = !v; };
   show('camera', !cam); show('connect', !gim); show('check', cam && gim && !saved.checked && !checking); show('stop', busyNow); show('follow', cam && !!detector && !busyNow && !checking); show('zoom', cam && zooms.length > 1); show('rescue', orphans.length > 0 && !rec && !busyNow); $('stage').toggleAttribute('data-rec', rec); $('zoom').textContent = zoom + '×'; $('follow').textContent = $('hands').checked && !armed ? 'Follow (resume)' : 'Follow'; if (!busyNow) $('stage').dataset.state = ''; show('record', cam && !checking); show('save', clips.length > 0 && !rec);
   $('record').textContent = rec ? 'Stop recording' : 'Record'; $('record').setAttribute('aria-pressed', String(rec)); $('record').disabled = !window.MediaRecorder;
-  $('save').textContent = clips.length > 1 ? `Save ${clips.length} clips` : 'Save clip'; $('leave').hidden = !gim; $('again').hidden = !(cam && gim); $('learn').hidden = !gim; $('forget').hidden = !saved.button; $('learn').textContent = saved.button ? "Learn the gimbal's button again" : "Use the gimbal's record button";
+  $('save').textContent = clips.length > 1 ? `Save ${clips.length} clips` : 'Save clip'; $('leave').hidden = !gim; $('again').hidden = !(cam && gim); $('turn').hidden = !cam; $('learn').hidden = !gim; $('forget').hidden = !saved.button; $('learn').textContent = saved.button ? "Learn the gimbal's button again" : "Use the gimbal's record button";
 }
 $('leave').onclick = () => { $('panel').hidden = true; $('connect').onclick(); }; $('again').onclick = () => $('check').onclick();
 $('settings').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('settings').setAttribute('aria-expanded', String(!p.hidden)); };
@@ -869,7 +1008,7 @@ const hex = p => p.slice(0, 40).map(b => b.toString(16).padStart(2, '0')).join('
 $('report').onclick = async () => {
   const s = stream?.getVideoTracks()[0]?.getSettings?.() || {};
   const text = [`Rider Tracker ${VERSION}`, navigator.userAgent, `camera ${s.width}x${s.height}@${s.frameRate} lens ${follower.hfov}, really ${video.videoWidth}x${video.videoHeight} ${camFps.toFixed(1)} fps on screen, asked ${$('quality').value}`, `detection ${delegate}, ${fps.toFixed(1)} checks/s, ${work.toFixed(0)} ms each, slowest ${(slowest * 1000).toFixed(0)} ms, ${frames} checks`,
-    `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)} zoom ${zoom}`, ...log, ...rides.map(r => 'steering (s, right, up, turn, tilt): ' + r.join(' | ')),
+    `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)} zoom ${zoom}, picture turned ${follower.quarter * 90}, page ${innerWidth}x${innerHeight} turned ${window.orientation ?? screen.orientation?.angle}, sensor ${performance.now() - sensedAt < 3000 ? 'on' : 'off'} ${sensed}`, ...log, ...rides.map(r => 'steering (s, right, up, turn, tilt): ' + r.join(' | ')),
     ...[...kinds].map(([k, v]) => `heard ${k} x${v.n} ${(v.n / Math.max(1, (v.t - v.from) / 1000)).toFixed(1)}/s last ${hex(v.last)} changes ${hex(v.moved)}`)].join('\n');
   $('reportText').value = text; $('reportText').hidden = false;
   try { await navigator.clipboard.writeText(text); say('Report copied. Paste it to Claude.'); } catch { $('reportText').select(); say('Select the report text and copy it.'); }
