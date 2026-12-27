@@ -82,7 +82,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
 </main>
 
 <script type="module">
-const VERSION = '2.1';
+const VERSION = '2.2';
 const UUID = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
 /* ---------- 1. Gimbal packets ---------- */
 const MAX_SPEED = 110;                       // degrees per second; the gimbal itself is rated for 120
@@ -140,7 +140,7 @@ const LOST = 0.6, GIVE_UP = 6, LOOK = 320;
 export class Follower {
   constructor({ detect, hfov = 65 }) {
     this.detect = detect; this.hfov = hfov; this.gain = 1.5; this.useTilt = true;
-    this.look = canvas(LOOK, LOOK); this.tiny = canvas(12, 16, { willReadFrequently: true });
+    this.setLook(false);
     this.pan = new Axis(); this.tilt = new Axis(); this.out = { yaw: 0, pitch: 0 };
     this.target = null; this.want = null; this.seen = []; this.others = []; this.last = null; this.turn = 0;
   }
@@ -149,18 +149,26 @@ export class Follower {
   select(x, y) { this.stop(); this.want = { x, y, tries: 0 }; }
   get boxes() { return this.seen; }
 
+  // Reading a 4K picture is the slow part, so each look reads it exactly once, into a small copy used for everything.
+  // cpu: where the browser keeps that copy. Which one is faster depends on the phone, so the page tries both.
+  setLook(cpu) { this.look = canvas(LOOK, LOOK, cpu ? { willReadFrequently: true } : undefined); this.data = null; }
   // Look at a square part of the picture (cx, cy, side in pixels), enlarged for the detector. No square: whole picture.
   scan(src, W, H, sq) {
-    if (!sq) return this.detect(src);
-    const s = Math.min(sq.side, W, H), x = clamp(sq.cx - s / 2, 0, W - s), y = clamp(sq.cy - s / 2, 0, H - s);
-    this.look.drawImage(src, x, y, s, s, 0, 0, LOOK, LOOK);
-    return this.detect(this.look.canvas).map(b => ({ ...b, x: (x + b.x * s) / W, y: (y + b.y * s) / H, w: b.w * s / W, h: b.h * s / H }));
+    const s = sq && Math.min(sq.side, W, H), x = sq ? clamp(sq.cx - s / 2, 0, W - s) : 0, y = sq ? clamp(sq.cy - s / 2, 0, H - s) : 0, w = sq ? s : W, h = sq ? s : H;
+    this.look.drawImage(src, x, y, w, h, 0, 0, LOOK, LOOK); this.data = null;
+    return this.detect(this.look.canvas).map(b => ({ x: (x + b.x * w) / W, y: (y + b.y * h) / H, w: b.w * w / W, h: b.h * h / H, score: b.score, at: b }));
   }
-  colours(src, b, W, H) {                    // clothing colours: top half and bottom half separately
-    const g = this.tiny; g.drawImage(src, (b.x + b.w * .22) * W, (b.y + b.h * .1) * H, Math.max(2, b.w * .56 * W), Math.max(2, b.h * .8 * H), 0, 0, 12, 16);
-    const d = g.getImageData(0, 0, 12, 16).data, h = new Float32Array(128);
+  pixels() { return this.data ??= this.look.getImageData(0, 0, LOOK, LOOK).data; }
+  colours(b) {                               // clothing colours: top half and bottom half separately
+    const p = this.pixels(), q = b.at, h = new Float32Array(128), cw = Math.max(0.2, q.w * .56 * LOOK / 12), ch = Math.max(0.2, q.h * .8 * LOOK / 16), x0 = (q.x + q.w * .22) * LOOK, y0 = (q.y + q.h * .1) * LOOK;
+    const nx = clamp(Math.round(cw), 1, 4), ny = clamp(Math.round(ch), 1, 4);
     for (let i = 0; i < 192; i++) {
-      const off = i < 96 ? 0 : 64, c = [0, 1, 2].map(k => { const v = d[i * 4 + k] / 85.1, f = Math.floor(v); return [f, v - f]; });
+      const col = i % 12, row = (i - col) / 12, off = i < 96 ? 0 : 64; let r = 0, g = 0, l = 0;
+      for (let v = 0; v < ny; v++) for (let u = 0; u < nx; u++) {
+        const o = 4 * (clamp(Math.floor(y0 + (row + (v + .5) / ny) * ch), 0, LOOK - 1) * LOOK + clamp(Math.floor(x0 + (col + (u + .5) / nx) * cw), 0, LOOK - 1));
+        r += p[o]; g += p[o + 1]; l += p[o + 2];
+      }
+      const c = [r, g, l].map(z => { const v = z / (nx * ny) / 85.1, f = Math.floor(v); return [f, v - f]; });
       for (let k = 0; k < 8; k++) {          // share each pixel between neighbouring colour bins, so a small change of light matters less
         let w = 1 / 192, n = 0;
         for (let j = 0; j < 3; j++) { const up = k >> j & 1; w *= up ? c[j][1] : 1 - c[j][1]; n = n * 4 + Math.min(3, c[j][0] + up); }
@@ -180,7 +188,7 @@ export class Follower {
       const size = Math.min(s, T.size) / Math.max(s, T.size); if (size < (lost < 0.4 ? 0.5 : 0.35)) continue;
       // someone already known to be another person?
       const other = this.others.find(o => o.n > 3 && t - o.beside < 2 && Math.hypot((x - o.x) * W, (y - o.y) * H) < 0.6 * Math.max(o.size, s) && Math.min(s, o.size) / Math.max(s, o.size) > 0.5);
-      b.hist = this.colours(src, b, W, H); const col = Math.max(colourSim(T.hist, b.hist), 0.95 * colourSim(T.first, b.hist)) / T.usual;   // 1 = as similar as usual
+      b.hist = this.colours(b); const col = Math.max(colourSim(T.hist, b.hist), 0.95 * colourSim(T.first, b.hist)) / T.usual;   // 1 = as similar as usual
       if (other && (lost > 0 || dist > 0.5 * T.size) && colourSim(other.hist, b.hist) > 0.95 * Math.max(colourSim(T.hist, b.hist), colourSim(T.first, b.hist))) continue;
       const jump = dist > 0.4 * T.size || size < 0.65, need = lost > LOST ? 0.82 : lost > 0.15 || jump ? (company ? 0.72 : 0.55) : 0.45;
       if (col < need || (lost > LOST && b.score < 0.25)) continue;
@@ -198,7 +206,7 @@ export class Follower {
   // After two people cross: does someone close by match the rider we were given clearly better, several times in a row?
   recheck(src, boxes, m, W, H, t) {
     const T = this.target; if (t - T.crossed > 3 || !m) { T.votes = 0; return m; }
-    const like = b => colourSim(T.first, b.hist ??= this.colours(src, b, W, H)), mine = like(m); let best = null, bl = mine + 0.12;
+    const like = b => colourSim(T.first, b.hist ??= this.colours(b)), mine = like(m); let best = null, bl = mine + 0.12;
     for (const b of boxes) {
       const [x, y] = mid(b), s = Math.max(b.w * W, b.h * H), l = like(b);
       if (b !== m && b.score > 0.3 && l > bl && s > 0.4 * T.size && Math.hypot((x - T.x) * W, (y - T.y) * H) < 3 * Math.max(s, T.size)) { bl = l; best = b; }
@@ -213,17 +221,17 @@ export class Follower {
     for (const b of boxes) {
       if (b === m || b.score < 0.2 || (m && overlap(b, m) > 0.15)) continue;
       const [x, y] = mid(b), size = Math.max(b.w * W, b.h * H);
-      b.hist ??= this.colours(src, b, W, H);
+      b.hist ??= this.colours(b);
       const o = this.others.find(o => o.t < t && Math.hypot((x - o.x) * W, (y - o.y) * H) < 0.7 * Math.max(o.size, size) && (m || colourSim(o.hist, b.hist) > colourSim(T.hist, b.hist)));
       if (o) { const a = Math.min(1, dt / 0.2); o.vx = clamp(o.vx + (x - o.x) / dt * a, -1.5, 1.5); o.vy = clamp(o.vy + (y - o.y) / dt * a, -1.5, 1.5); Object.assign(o, { x, y, size, t, n: o.n + (m?.score > 0.3 ? 1 : 0), beside: m?.score > 0.3 ? t : o.beside, hist: b.hist ?? o.hist }); }
       // while the rider is missing, a new face might be the rider: only people seen beside the rider count as others
-      else if (m?.score > 0.3) this.others.push({ x, y, size, t, n: 1, beside: t, vx: T.vx, vy: T.vy, hist: b.hist ?? this.colours(src, b, W, H) });
+      else if (m?.score > 0.3) this.others.push({ x, y, size, t, n: 1, beside: t, vx: T.vx, vy: T.vy, hist: b.hist ?? this.colours(b) });
     }
     this.others = this.others.filter(o => t - o.t < 1.5).slice(-12);
   }
   lock(b, src, W, H) {
     const [x, y] = mid(b);
-    this.target = { x, y, w: b.w, h: b.h, size: Math.max(b.w * W, b.h * H), vx: 0, vy: 0, hist: this.colours(src, b, W, H), usual: 0.85, lostFor: 0, company: -9, crossed: -9, votes: 0 }; this.target.first = this.target.hist; this.maybe = null; this.others = [];
+    this.target = { x, y, w: b.w, h: b.h, size: Math.max(b.w * W, b.h * H), vx: 0, vy: 0, hist: this.colours(b), usual: 0.85, lostFor: 0, company: -9, crossed: -9, votes: 0 }; this.target.first = this.target.hist; this.maybe = null; this.others = [];
   }
 
   // Call once per camera frame; t in seconds. Returns what happened: '', 'locked', 'nobody', 'lost', 'found', 'gone'
@@ -410,7 +418,7 @@ $('check').onclick = async () => {
 $('camera').onclick = startCamera; $('cams').onchange = startCamera;
 let opening = false;
 async function startCamera() {
-  if (recorder?.state === 'recording') return say('Stop recording before changing the camera.');
+  if (recorder) return say('Stop recording before changing the camera.');
   if (opening) return; opening = true; stopAll(); $('camera').disabled = true; say('Starting the camera…');
   try {
     stream?.getTracks().forEach(t => t.stop());
@@ -419,7 +427,14 @@ async function startCamera() {
     try { stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: true }); }
     catch (e) { note('with sound: ' + why(e)); stream = await navigator.mediaDevices.getUserMedia({ video: v }); }
     video.srcObject = stream; await video.play();
-    const track = stream.getVideoTracks()[0], s = track.getSettings?.() || {};
+    const track = stream.getVideoTracks()[0]; let s = track.getSettings?.() || {}, c = {}; const big = q => Math.max(q.width || 0, q.height || 0);
+    try { c = track.getCapabilities?.() || {}; note(`camera offers up to ${c.width?.max}x${c.height?.max}, ${c.frameRate?.max} fps`); } catch {}
+    if (rate > 40 && s.frameRate < 50) {     // some phones only give 60 when it is demanded
+      const size = { width: { ideal: w }, height: { ideal: h } };
+      try { await track.applyConstraints({ ...size, frameRate: { min: 50, ideal: rate } }); const n = track.getSettings(); note(`demanding ${rate} fps gave ${n.width}x${n.height}@${n.frameRate}`); if (big(n) < w * 0.9) await track.applyConstraints({ ...size, frameRate: { ideal: rate } }); }
+      catch (e) { note(`demanding ${rate} fps: ${why(e)}`); }
+      s = track.getSettings();
+    }
     track.addEventListener('ended', () => { say('The camera stopped. Tap Start camera.'); stream = null; stopAll(); buttons(); });
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && !/front|facetime/i.test(d.label));
     $('cams').replaceChildren(new Option('Main camera (automatic)', ''), ...cams.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId))); $('cams').value = id;
@@ -428,10 +443,24 @@ async function startCamera() {
     note(`camera ${s.width}x${s.height}@${Math.round(s.frameRate || 0)} "${track.label}" sound:${stream.getAudioTracks().length}`);
     awake();
     if (!detector) { say('Loading person detection (about 25 MB the first time)…'); await loadDetector(); }
+    await pace();
     if (!looping) { looping = true; next(); }
-    say(!writeChar ? 'Ready. Connect the gimbal, or tap a person to try it on screen.' : saved.checked ? 'Tap a person to follow them, or drag to aim.' : 'Now tap Check directions once.');
+    say((rate > 40 && s.frameRate < 50 ? `Your iPhone gives web pages ${quality()} here, not ${rate}. ` : '') + (!writeChar ? 'Ready. Connect the gimbal, or tap a person to try it on screen.' : saved.checked ? 'Tap a person to follow them, or drag to aim.' : 'Now tap Check directions once.'));
   } catch (e) { stream?.getTracks().forEach(t => t.stop()); stream = null; say(`Couldn't start (${why(e)}). Tap Start camera to try again.`); }
   opening = false; shown = null; camFps = 0; $('camera').disabled = false; buttons();
+}
+// Which way of copying the camera picture is faster on this phone? Try both on the real picture.
+async function pace() {
+  const W = video.videoWidth, H = video.videoHeight; if (!W) return; swapping = true; const res = [];
+  try {
+    for (const cpu of [false, true]) {
+      follower.setLook(cpu); const ms = [];
+      for (let i = 0; i < 5; i++) { const t = performance.now(); follower.scan(video, W, H, { cx: W / 2, cy: H / 2, side: Math.min(W, H) * 0.6 }); follower.pixels(); ms.push(performance.now() - t); await wait(20); }
+      res.push(ms.slice(1).sort((a, b) => a - b)[2]);
+    }
+    follower.setLook(res[1] < res[0]); note(`one look at ${W}x${H}: ${res.map(v => v.toFixed(0)).join(' or ')} ms`);
+  } catch (e) { follower.setLook(false); note('pace: ' + why(e)); }
+  swapping = false; freeAt = performance.now();
 }
 let lamp;
 async function awake() {
@@ -490,7 +519,7 @@ function detect(src) {
 }
 
 /* Main loop */
-let seenTime = -1, lastRun = 0, freeAt = 0, slowSaid = false, errors = 0, swapping = false;
+let seenTime = -1, lastRun = 0, freeAt = 0, slowSaid = false, work = 0, errors = 0, swapping = false;
 let round = 0, camFps = 0, shown = null;
 const next = () => { const me = ++round, go = (now, meta) => { if (me !== round) return; count(meta); tick(); }; if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(go); else requestAnimationFrame(go); };
 setInterval(() => { if (looping && stream && !checking && !swapping && performance.now() - Math.max(lastRun, freeAt) > 1500 && !document.hidden) { note('loop restarted'); next(); } }, 1500);
@@ -499,7 +528,7 @@ function count(meta) {
   if (!shown || meta.presentedFrames < shown.n || t - shown.t > 5000) shown = { n: meta.presentedFrames, t };
   else if (t - shown.t > 1000) { camFps = (meta.presentedFrames - shown.n) * 1000 / (t - shown.t); shown = { n: meta.presentedFrames, t }; }
 }
-const quality = () => { const w = video.videoWidth, h = video.videoHeight, short = Math.min(w, h); return w ? `${short >= 2160 ? '4K' : short + 'p'}${camFps ? ` ${camFps.toFixed(0)} fps` : ''}` : ''; };
+const quality = () => { const w = video.videoWidth, h = video.videoHeight, short = Math.min(w, h), f = stream?.getVideoTracks()[0]?.getSettings?.().frameRate; return w ? `${short >= 2160 ? '4K' : short + 'p'}${f ? ` ${Math.round(f)} fps` : ''}` : ''; };
 function tick() {
   next();
   const W = video.videoWidth, H = video.videoHeight, now = performance.now(), active = follower.target || follower.want;
@@ -511,7 +540,7 @@ function tick() {
     if (++errors === 3 && delegate === 'GPU') { swapping = true; loadDetector('CPU').catch(x => say(`Detection problem (${why(x)}). Reload the page.`)).finally(() => { swapping = false; }); }
     return;
   }
-  lastDetect = performance.now(); if (active) { fps += (1 / Math.max(dt, 0.001) - fps) * 0.1; frames++; if (dt < 2) slowest = Math.max(slowest * 0.98, dt); }
+  lastDetect = performance.now(); if (active) work += (lastDetect - now - work) * 0.1; if (active) { fps += (1 / Math.max(dt, 0.001) - fps) * 0.1; frames++; if (dt < 2) slowest = Math.max(slowest * 0.98, dt); }
   if (event === 'locked') say(writeChar ? 'Following.' : 'Following on screen only. Connect the gimbal to make it turn.');
   if (event === 'nobody') say("I can't see a person there. Tap right on them, or get a bit closer.");
   if (event === 'lost') say('Lost them. Looking…');
@@ -552,31 +581,44 @@ function draw(W, H) {
   else if (q) { g.strokeStyle = '#ffb12b'; g.lineWidth = 3; g.beginPath(); g.arc(X(q.x), Y(q.y), 26, 0, 7); g.stroke(); }
   else if (!hold) follower.seen.forEach(b => rect(b, 'rgb(255 255 255/.8)', 2));
   if (finger?.aim) { g.strokeStyle = '#ffb12b'; g.lineWidth = 4; g.beginPath(); g.arc(finger.x, finger.y, 14, 0, 7); g.moveTo(finger.x, finger.y); g.lineTo(finger.nx, finger.ny); g.stroke(); }
-  $('stats').textContent = [quality(), T && `${fps.toFixed(0)} checks/s`, battery !== null && `gimbal ${battery}%`, recorder?.state === 'recording' && `recording ${clock((performance.now() - recStart) / 1000)}`].filter(Boolean).join(' · ');
+  $('stats').textContent = [quality(), T && `${fps.toFixed(0)} checks/s`, battery !== null && `gimbal ${battery}%`, recorder && `recording ${clock((performance.now() - recStart) / 1000)}`].filter(Boolean).join(' · ');
 }
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 /* Recording */
-let recorder, clips = [], recStart = 0;
+let recorder = null, clips = [], recStart = 0;
 $('record').onclick = () => {
-  if (recorder?.state === 'recording') return recorder.stop();
+  if (recorder) return finish();             // never start a second one while a first is unfinished
   const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)), s = stream.getVideoTracks()[0].getSettings?.() || {};
-  const rate = (video.videoHeight * video.videoWidth > 3e6 ? 40e6 : 16e6) * (Math.max(camFps, s.frameRate || 30) > 40 ? 1.5 : 1), chunks = []; let r;
-  try { r = recorder = new MediaRecorder(stream, { ...(type && { mimeType: type }), videoBitsPerSecond: rate, audioBitsPerSecond: 128e3 }); } catch (e) { return say(`Can't record here (${why(e)}).`); }
-  let size = 0, warned = false;
+  const rate = (video.videoHeight * video.videoWidth > 3e6 ? 40e6 : 16e6) * ((s.frameRate || 30) > 40 ? 1.5 : 1); let r;
+  try { r = new MediaRecorder(stream, { ...(type && { mimeType: type }), videoBitsPerSecond: rate, audioBitsPerSecond: 128e3 }); } catch (e) { return say(`Can't record here (${why(e)}).`); }
+  const me = { r, chunks: [], size: 0, from: performance.now(), asked: false, type };
   r.ondataavailable = e => {
-    if (!e.data.size) return; chunks.push(e.data); size += e.data.size;
-    if (!warned && size > 5e8) { warned = true; say('This clip is getting big. Stop and save it soon.'); }
+    if (!e.data.size) return; me.chunks.push(e.data); const was = me.size; me.size += e.data.size; me.last = performance.now();
+    if (was < 5e8 && me.size >= 5e8) say('This clip is getting big. Stop and save it soon.');
   };
-  r.onerror = e => note('recording: ' + why(e.error));
-  r.onstop = () => {
-    const mime = (r.mimeType || type || 'video/mp4').split(';')[0], ext = mime.includes('webm') ? 'webm' : 'mp4', sec = (performance.now() - recStart) / 1000;
-    if (chunks.length) clips.push(new File(chunks, `ride-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${ext}`, { type: mime }));
-    const mb = clips.reduce((a, c) => a + c.size, 0) / 1e6; note(`clip ${clock(sec)} ${mime}, ${mb.toFixed(0)} MB waiting`);
-    say(!chunks.length ? 'Nothing was recorded. Try again.' : mb > 700 ? `Clip ready. ${mb.toFixed(0)} MB is waiting, so save now before you film more.` : 'Clip ready. Tap Save before you close this page.'); buttons();
-  };
-  r.start(1000); recStart = performance.now(); say(follower.target ? 'Recording and following.' : 'Recording.'); buttons();
+  r.onerror = e => note('recording error: ' + why(e.error));
+  r.onstop = () => keepClip(me);
+  try { r.start(1000); } catch (e) { return say(`Can't record here (${why(e)}).`); }
+  recorder = me; recStart = me.from; say(follower.target ? 'Recording and following.' : 'Recording.'); buttons();
 };
+function finish() {
+  const me = recorder; if (me.asked) return; me.asked = true; note('stop pressed, recorder was ' + me.r.state);
+  try { if (me.r.state !== 'inactive') { me.r.stop(); setTimeout(() => keepClip(me), 4000); return; } } catch (e) { note('stop: ' + why(e)); }
+  keepClip(me);
+}
+function keepClip(me) {                      // runs once per recording, even if iOS ended it by itself
+  if (me.done) return; me.done = true; if (recorder === me) recorder = null;
+  const mime = (me.r.mimeType || me.type || 'video/mp4').split(';')[0], ext = mime.includes('webm') ? 'webm' : 'mp4', sec = ((me.asked ? performance.now() : me.last || performance.now()) - me.from) / 1000;
+  if (me.chunks.length) clips.push(new File(me.chunks, `ride-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${ext}`, { type: mime }));
+  const mb = clips.reduce((a, c) => a + c.size, 0) / 1e6; note(`clip ${clock(sec)} ${mime}, ${mb.toFixed(0)} MB waiting${me.asked ? '' : ', ended by itself'}`);
+  say(!me.chunks.length ? 'Nothing was recorded. Try again.' : !me.asked ? `The recording stopped by itself after ${clock(sec)}. That part is kept. Tap Save.`
+    : mb > 700 ? `Clip ready. ${mb.toFixed(0)} MB is waiting, so save now before you film more.` : 'Clip ready. Tap Save before you close this page.'); buttons();
+}
+setInterval(() => {                          // iOS can end a recording without telling the page
+  const me = recorder; if (!me || me.asked) return;
+  me.idle = me.r.state === 'inactive' ? (me.idle || 0) + 1 : 0; if (me.idle > 3) keepClip(me);
+}, 500);
 $('save').onclick = async () => {
   const list = clips.slice(), done = () => { clips = clips.filter(c => !list.includes(c)); say('Saved.'); buttons(); };
   if (navigator.canShare?.({ files: list })) { try { await navigator.share({ files: list }); return done(); } catch (e) { if (e.name === 'AbortError') return; note('share: ' + why(e)); } }
@@ -584,11 +626,11 @@ $('save').onclick = async () => {
   $('clipBox').hidden = false;
 };
 $('clipClose').onclick = () => { $('clipBox').hidden = true; };
-addEventListener('beforeunload', e => { if (clips.length || recorder?.state === 'recording') e.preventDefault(); });
+addEventListener('beforeunload', e => { if (clips.length || recorder) e.preventDefault(); });
 
 /* Buttons and report */
 function buttons() {
-  const cam = !!stream, gim = !!writeChar, busyNow = !!(follower.target || follower.want), rec = recorder?.state === 'recording', show = (id, v) => { $(id).hidden = !v; };
+  const cam = !!stream, gim = !!writeChar, busyNow = !!(follower.target || follower.want), rec = !!recorder, show = (id, v) => { $(id).hidden = !v; };
   show('camera', !cam); show('connect', !gim); show('check', cam && gim && !saved.checked && !checking); show('stop', busyNow); show('record', cam && !checking); show('save', clips.length > 0 && !rec);
   $('record').textContent = rec ? 'Stop recording' : 'Record'; $('record').setAttribute('aria-pressed', String(rec)); $('record').disabled = !window.MediaRecorder;
   $('save').textContent = clips.length > 1 ? `Save ${clips.length} clips` : 'Save clip'; $('leave').hidden = !gim; $('again').hidden = !(cam && gim);
@@ -597,7 +639,7 @@ $('leave').onclick = () => { $('panel').hidden = true; $('connect').onclick(); }
 $('settings').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('settings').setAttribute('aria-expanded', String(!p.hidden)); };
 $('report').onclick = async () => {
   const s = stream?.getVideoTracks()[0]?.getSettings?.() || {};
-  const text = [`Rider Tracker ${VERSION}`, navigator.userAgent, `camera ${s.width}x${s.height}@${s.frameRate} lens ${follower.hfov}, really ${video.videoWidth}x${video.videoHeight} ${camFps.toFixed(1)} fps, asked ${$('quality').value}`, `detection ${delegate}, ${fps.toFixed(1)} checks/s, slowest ${(slowest * 1000).toFixed(0)} ms, ${frames} checks`,
+  const text = [`Rider Tracker ${VERSION}`, navigator.userAgent, `camera ${s.width}x${s.height}@${s.frameRate} lens ${follower.hfov}, really ${video.videoWidth}x${video.videoHeight} ${camFps.toFixed(1)} fps on screen, asked ${$('quality').value}`, `detection ${delegate}, ${fps.toFixed(1)} checks/s, ${work.toFixed(0)} ms each, slowest ${(slowest * 1000).toFixed(0)} ms, ${frames} checks`,
     `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)}`, ...log].join('\n');
   $('reportText').value = text; $('reportText').hidden = false;
   try { await navigator.clipboard.writeText(text); say('Report copied. Paste it to Claude.'); } catch { $('reportText').select(); say('Select the report text and copy it.'); }
