@@ -32,6 +32,14 @@ button:disabled{opacity:.45}
 #status small:empty,#sleep[hidden]{display:none}
 .main{background:var(--go);color:#1a1200;border-color:transparent}
 .main:active{background:#e09a1c}
+#follow{min-height:60px;min-width:150px;font-size:19px}
+#zoom{min-width:56px;padding:0 8px;font-variant-numeric:tabular-nums}
+#stage::after{content:'';position:absolute;inset:0;pointer-events:none;border:0 solid transparent}
+#stage[data-state=on]::after{border:5px solid var(--go)}
+#stage[data-state=lost]::after{border:5px dashed var(--go)}
+#stage[data-rec]::after{border-width:5px;border-style:solid;border-color:var(--rec)}
+#stage[data-rec][data-state=on]::after{border-top-color:var(--go);border-bottom-color:var(--go)}
+#stage[data-rec][data-state=lost]::after{border-top:5px dashed var(--go);border-bottom:5px dashed var(--go)}
 #record[aria-pressed=true]{background:var(--rec);border-color:transparent;color:#fff}
 .sheet{position:absolute;right:var(--r);top:calc(var(--t) + 58px);bottom:calc(var(--b) + 58px);width:min(340px,calc(100vw - 24px));height:fit-content;max-height:calc(100dvh - var(--t) - var(--b) - 116px);overflow:auto;background:rgb(12 20 24/.96);border:1px solid var(--line);border-radius:14px;padding:14px}
 .sheet p{margin:0 0 8px;color:var(--dim);font-size:14px;text-wrap:pretty}
@@ -51,9 +59,12 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
   <canvas id="overlay" role="img" aria-label="Camera view. Tap a person to follow them, or drag to aim."></canvas>
   <div class="bar" id="top">
     <div id="status"><span id="msg" role="status">Start the camera, then connect the gimbal.</span><small id="stats"></small><small id="sleep" hidden>Set your iPhone's Auto-Lock to 5 minutes so the screen stays on.</small></div>
+    <button id="zoom" hidden aria-label="Zoom">1×</button>
     <button id="settings" aria-expanded="false" aria-controls="panel">Settings</button>
   </div>
   <section id="panel" class="sheet" hidden aria-label="Settings">
+    <label>Record while following <input type="checkbox" id="autoRec"></label>
+    <label>Hands-free: follow whoever stays in the middle <input type="checkbox" id="hands"></label>
     <label>Following strength <input type="range" id="gain" min="0.6" max="2.4" step="0.1" value="1.5"></label>
     <label>Follow up and down too <input type="checkbox" id="useTilt" checked></label>
     <label>Quality <select id="quality"><option value="1920x1080x30">1080p, 30 fps</option><option value="1920x1080x60">1080p, 60 fps</option><option value="3840x2160x30">4K, 30 fps</option><option value="3840x2160x60">4K, 60 fps (if available)</option></select></label>
@@ -62,6 +73,8 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
     <label>Reverse up/down <input type="checkbox" id="revTilt"></label>
     <label>Slower, safer detection <input type="checkbox" id="safe"></label>
     <button id="again" hidden>Check directions again</button>
+    <button id="learn" hidden>Use the gimbal's record button</button>
+    <button id="forget" hidden>Forget the gimbal's button</button>
     <button id="leave" hidden>Disconnect gimbal</button>
     <button id="report">Copy report for Claude</button>
     <textarea id="reportText" hidden readonly aria-label="Report"></textarea>
@@ -69,20 +82,23 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
   <section id="clipBox" class="sheet" hidden aria-label="Your clips">
     <p>Tap each clip to save it. Keep this page open until you've checked that they are in your Files or Photos app.</p>
     <div id="clipList"></div>
+    <button id="clipClear">I've saved them. Clear the list</button>
     <button id="clipClose">Close</button>
   </section>
   <div class="bar" id="bottom">
     <button id="camera" class="main">Start camera</button>
     <button id="connect">Connect gimbal</button>
     <button id="check" class="main" hidden>Check directions</button>
+    <button id="follow" class="main" hidden>Follow</button>
     <button id="stop" class="main" hidden>Stop following</button>
     <button id="record" aria-pressed="false" hidden>Record</button>
     <button id="save" hidden>Save clip</button>
+    <button id="rescue" hidden>Get back unsaved clip</button>
   </div>
 </main>
 
 <script type="module">
-const VERSION = '2.2';
+const VERSION = '3.0';
 const UUID = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
 /* ---------- 1. Gimbal packets ---------- */
 const MAX_SPEED = 110;                       // degrees per second; the gimbal itself is rated for 120
@@ -97,33 +113,117 @@ export function speedPacket(yawDps, pitchDps, tenths = 3) {
   return Uint8Array.from([0x55, 0x15, 0x04, 0xa9, ...body, c & 255, c >> 8]);
 }
 
+// What the gimbal sends us: 0x55 | length (10 bits) + version | crc8 | from | to | number (2) | type | set | command | payload | crc16
+// Messages can arrive cut into pieces, so collect the bytes and take out whole, undamaged ones.
+export function messageReader(onMessage) {
+  let buf = [];
+  return view => {
+    for (let i = 0; i < view.byteLength; i++) buf.push(view.getUint8(i));
+    while (buf.length >= 13) {
+      const n = buf[1] | (buf[2] & 3) << 8;
+      if (buf[0] !== 0x55 || n < 13 || n > 300) { buf.shift(); continue; }
+      if (buf.length < n) break;
+      const c = crc16(buf.slice(0, n - 2), 0x3692);
+      if ((c & 255) !== buf[n - 2] || c >> 8 !== buf[n - 1]) { buf.shift(); continue; }
+      const m = buf.splice(0, n), hex = v => v.toString(16).padStart(2, '0'); onMessage(`${hex(m[9])}:${hex(m[10])}`, m.slice(11, n - 2));
+    }
+    if (buf.length > 600) buf = [];
+  };
+}
+// Find the gimbal's button without knowing the message format: note what is steady while nobody touches it,
+// then look for the one bit (or the one new kind of message) that comes and goes exactly three times.
+export class ButtonFinder {
+  constructor() { this.rest = new Map(); this.kinds = new Map(); this.pressing = false; }
+  add(kind, p, t) {
+    if (!this.pressing) {
+      const r = this.rest.get(kind); if (!r || r.first.length !== p.length) this.rest.set(kind, { first: p, moved: p.map(() => 0) });
+      else p.forEach((v, i) => { r.moved[i] |= v ^ r.first[i]; });
+      return;
+    }
+    const r = this.rest.get(kind), k = this.kinds.get(kind) ?? { rises: p.map(() => Array(8).fill(0)), was: p.map(() => 0), groups: 0, t: -9 }; this.kinds.set(kind, k);
+    if (t - k.t > 0.25) k.groups++; k.t = t;
+    if (r && r.first.length === p.length && k.was.length === p.length) p.forEach((v, i) => {
+      const d = (v ^ r.first[i]) & ~r.moved[i]; for (let b = 0; b < 8; b++) if (d >> b & 1 && !(k.was[i] >> b & 1)) k.rises[i][b]++; k.was[i] = d;
+    });
+  }
+  result() {
+    const found = [];
+    for (const [kind, k] of this.kinds) {
+      const r = this.rest.get(kind); if (!r) { if (k.groups === 3) found.push({ kind, busy: 0 }); continue; }
+      const busy = k.rises.flat().filter(n => n > 0).length;        // a message full of changes is movement, not a button
+      k.rises.forEach((bits, i) => bits.forEach((n, b) => { if (n === 3 && !(k.was[i] >> b & 1)) found.push({ kind, at: i, bit: b, rest: r.first[i] >> b & 1, busy }); }));
+    }
+    found.sort((a, b) => a.busy - b.busy); return found[0]?.busy <= 6 ? found[0] : null;
+  }
+}
+export function isPressed(b, kind, p) { return b.kind === kind && (b.at === undefined || (p[b.at] >> b.bit & 1) !== b.rest); }
+
 /* ---------- 2. Steering (one per axis) ---------- */
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export class Axis {
-  constructor() { this.delay = 0.2; this.reset(); }  // delay: seconds from a command until the picture shows it
-  reset() { this.prev = null; this.vel = 0; this.cmd = 0; this.hist = []; }
-  cmdAt(t) { let v = 0; for (const [ht, hv] of this.hist) { if (ht > t) break; v = hv; } return v; }
-  push(t, target, dt) {                      // acceleration limit keeps footage smooth
-    const step = 320 * dt;
-    this.cmd = clamp(this.cmd + clamp(target - this.cmd, -step, step), -MAX_SPEED, MAX_SPEED);
-    this.hist.push([t, this.cmd]);
-    while (this.hist.length > 2 && this.hist[1][0] < t - 1.2) this.hist.shift();
-    return this.cmd;
+  // Works out which way the rider really is (where they are in the picture + where the camera was pointing at that moment),
+  // predicts where they will be once a command takes effect, and turns there. Calm for slow movement, quick for fast.
+  constructor() { this.delay = 0.25; this.motor = 0.09; this.scale = 1; this.live = true; this.reset(); }
+  // delay: seconds from the world to the motor (camera + detection + Bluetooth), motor: seconds it needs to follow a new speed,
+  // scale: how fast the picture really turns compared with what we asked. Check directions measures all three. live: is the gimbal listening?
+  reset() { this.x = null; this.v = this.a = this.cmd = this.cam = this.turn = 0; this.now = null; this.sent = []; this.path = []; }
+  commandAt(t) { for (let i = this.sent.length - 1; i >= 0; i--) if (this.sent[i][0] <= t) return this.sent[i][1]; return 0; }
+  camAt(t) {
+    const p = this.path; if (!p.length || t <= p[0][0]) return p[0]?.[1] ?? 0;
+    for (let i = p.length - 1; i > 0; i--) if (p[i - 1][0] <= t) { const [a, b] = p[i - 1], [c, d] = p[i]; return b + (d - b) * Math.min(1, (t - a) / Math.max(1e-6, c - a)); }
+    return p[0][1];
+  }
+  moveModel(t, act) {                        // a simple model of the gimbal: commands act after a while, the motor follows softly
+    if (this.now === null) { this.now = t; this.path = [[t, 0]]; return; }
+    while (this.now < t - 1e-6) {
+      const h = Math.min(0.01, t - this.now); this.now += h;
+      this.turn += (this.commandAt(this.now - act) * this.scale - this.turn) * Math.min(1, h / this.motor); this.cam += this.turn * h; this.path.push([this.now, this.cam]);
+    }
+    while (this.path.length > 2 && this.path[1][0] < t - 1) this.path.shift();
+  }
+  push(t, target, dt) {
+    const step = 420 * dt; target /= this.scale; this.cmd = clamp(this.cmd + clamp(target - this.cmd, -step, step), -MAX_SPEED, MAX_SPEED);
+    this.sent.push([t, this.live ? this.cmd : 0]); if (this.sent.length > 80) this.sent.shift(); return this.cmd;
   }
   // err: degrees from the middle of the frame; t, dt: seconds
   update(err, t, dt, gain) {
-    const d = this.delay + dt / 2, then = this.cmdAt(t - d);  // how fast the camera was turning in the picture we see now
-    if (this.prev !== null && dt > 0) {      // rider's own angular speed = drift in frame + camera's turn
-      const raw = clamp((err - this.prev) / dt + then, -130, 130);
-      this.vel += (raw - this.vel) * Math.min(1, dt / 0.22);
+    const see = this.delay * 0.35, act = this.delay - see; this.moveModel(t, act);
+    const seen = err + this.camAt(t - see);
+    if (this.x === null) { this.x = seen; this.v = this.a = 0; }
+    else {
+      const guess = this.x + this.v * dt + this.a * dt * dt / 2, off = seen - guess;
+      const q = Math.exp(-dt / (0.1 + 0.3 * Math.exp(-Math.abs(this.v) / 10))), p = 1 - q;
+      this.x = guess + (1 - q * q * q) * off;
+      this.v = clamp(this.v + this.a * dt + 1.5 * p * p * (1 + q) * off / dt, -140, 140);
+      this.a = clamp((this.a + p * p * p * off / (dt * dt)) * 0.93 ** (dt * 15), -260, 260);
     }
-    this.prev = err;
-    const ahead = err + (this.vel - then) * d;  // where the rider will be when this command takes effect
-    const dz = Math.sign(ahead) * Math.max(0, Math.abs(ahead) - 1);
-    const soften = Math.min(1, 0.25 / (d + dt));  // steer more gently when everything is slow, or it swings back and forth
-    return this.push(t, gain * soften * dz + this.vel, dt);
+    const settle = this.motor * 0.7, ahead = this.delay + settle; let cam = this.cam, turn = this.turn;
+    for (let s = 0; s < act + settle; s += 0.01) { turn += (this.commandAt(t + s - act) * this.scale - turn) * Math.min(1, 0.01 / this.motor); cam += turn * 0.01; }
+    const left = this.x + this.v * ahead + this.a * ahead * ahead / 4 - cam, dz = Math.sign(left) * Math.max(0, Math.abs(left) - 0.8);
+    return this.push(t, 0.9 * gain * dz + this.v + this.a * ahead / 2, dt);
   }
-  coast(t, dt) { this.prev = null; this.vel *= Math.exp(-dt / 0.6); return this.push(t, this.vel, dt); }
+  expect(t, dt) {                            // where the rider should show up in the picture now, degrees from the middle
+    if (this.x === null) return NaN; const see = this.delay * 0.35; this.moveModel(t, this.delay - see); return this.x + this.v * dt - this.camAt(t - see);
+  }
+  coast(t, dt) {                             // rider not visible for a moment: keep turning the way they were going
+    this.moveModel(t, this.delay * 0.65); this.v *= Math.exp(-dt / 0.6); this.a = 0; if (this.x !== null) this.x += this.v * dt;
+    return this.push(t, this.v, dt);
+  }
+}
+
+// How does this gimbal answer? It was told to turn at `speed` for `half` seconds and then back again, and the picture was
+// watched: list of [seconds, degrees]. Find the delay, the softness of the motor and the real speed that explain it best.
+export function fitMotor(list, speed, half) {
+  const H = 0.005, N = 900; let best = null;
+  for (let motor = 0.02; motor <= 0.45; motor += motor < 0.15 ? 0.01 : 0.03) {
+    const A = new Float32Array(N); let v = 0, x = 0;
+    for (let i = 0; i < N; i++) { const t = i * H, u = t < half ? speed : t < 2 * half ? -speed : 0; v += (u - v) * Math.min(1, H / motor); x += v * H; A[i] = x; }
+    for (let lag = 0.02; lag <= 0.6; lag += 0.01) {
+      let ab = 0, aa = 0, bb = 0; for (const [t, d] of list) { const m = t < lag ? 0 : A[Math.min(N - 1, Math.round((t - lag) / H))]; ab += m * d; aa += m * m; bb += d * d; }
+      if (!aa) continue; const scale = ab / aa, miss = Math.sqrt(Math.max(0, bb - scale * ab) / list.length); if (!best || miss < best.miss) best = { lag, motor, scale, miss };
+    }
+  }
+  return best;
 }
 
 /* ---------- 3. Following one person ---------- */
@@ -135,19 +235,30 @@ const overlap = (a, b) => {
   return w > 0 && h > 0 ? w * h / Math.min(a.w * a.h, b.w * b.h) : 0;
 };
 const canvas = (w, h, o) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c.getContext('2d', o); };
-const LOST = 0.6, GIVE_UP = 6, LOOK = 320;
+const LOST = 0.6, COAST = 1.6, GIVE_UP = 6, LOOK = 320;
 
 export class Follower {
   constructor({ detect, hfov = 65 }) {
-    this.detect = detect; this.hfov = hfov; this.gain = 1.5; this.useTilt = true;
+    this.detect = detect; this.hfov = hfov; this.gain = 1.5; this.useTilt = true; this.steering = true;
     this.setLook(false);
     this.pan = new Axis(); this.tilt = new Axis(); this.out = { yaw: 0, pitch: 0 };
     this.target = null; this.want = null; this.seen = []; this.others = []; this.last = null; this.turn = 0;
   }
+  // pan/tilt: {lag, motor, scale} as measured by Check directions; work: seconds per look
+  tune(pan, tilt, work) { for (const [ax, m] of [[this.pan, pan], [this.tilt, tilt]]) { ax.delay = clamp((m?.lag ?? 0.17) + work, 0.12, 0.75); ax.motor = m?.motor ?? 0.09; ax.scale = m?.scale ?? 1; } }
   set delay(v) { this.pan.delay = this.tilt.delay = v; }
   stop() { this.target = this.want = null; this.pan.reset(); this.tilt.reset(); this.out = { yaw: 0, pitch: 0 }; }
   select(x, y) { this.stop(); this.want = { x, y, tries: 0 }; }
-  get boxes() { return this.seen; }
+  // The person nearest the middle of the picture, or null
+  middle(within = 1) {
+    let best = null, bd = within;
+    for (const b of this.seen) { const [x, y] = mid(b), d = Math.max(Math.abs(x - 0.5), Math.abs(y - 0.5) * 0.8) - 0.15 * Math.min(1, b.score) - 0.2 * Math.max(b.w, b.h); if (d < bd) { bd = d; best = b; } }
+    return best;
+  }
+  zoomed(k) {                                // the picture was just enlarged k times
+    this.hfov /= k; const T = this.target; this.seen = []; if (!T) return;
+    T.x = 0.5 + (T.x - 0.5) * k; T.y = 0.5 + (T.y - 0.5) * k; T.vx *= k; T.vy *= k; T.w *= k; T.h *= k; T.size *= k; this.others = []; this.maybe = null;
+  }
 
   // Reading a 4K picture is the slow part, so each look reads it exactly once, into a small copy used for everything.
   // cpu: where the browser keeps that copy. Which one is faster depends on the phone, so the page tries both.
@@ -231,22 +342,24 @@ export class Follower {
   }
   lock(b, src, W, H) {
     const [x, y] = mid(b);
-    this.target = { x, y, w: b.w, h: b.h, size: Math.max(b.w * W, b.h * H), vx: 0, vy: 0, hist: this.colours(b), usual: 0.85, lostFor: 0, company: -9, crossed: -9, votes: 0 }; this.target.first = this.target.hist; this.maybe = null; this.others = [];
+    this.target = { x, y, w: b.w, h: b.h, size: Math.max(b.w * W, b.h * H), vx: 0, vy: 0, hist: this.colours(b), usual: 0.85, lostFor: 0, company: -9, crossed: -9, votes: 0, miss: [0.1, 0.2] }; this.target.first = this.target.hist; this.maybe = null; this.others = [];
   }
 
   // Call once per camera frame; t in seconds. Returns what happened: '', 'locked', 'nobody', 'lost', 'found', 'gone'
   frame(src, W, H, t) {
-    const dt = this.last === null ? 0.033 : clamp(t - this.last, 0.001, 0.2); this.last = t; this.turn++;
+    const dt = this.last === null ? 0.033 : clamp(t - this.last, 0.001, 0.5); this.last = t; this.turn++;
     const short = Math.min(W, H), wide = W >= H;
     if (this.want) return this.acquire(src, W, H, short);
     if (!this.target) {                      // nobody chosen: whole picture, then each half enlarged, so small people show up too
       const k = this.turn % 3, sq = k ? { cx: wide ? (k === 1 ? 0 : W) : W / 2, cy: wide ? H / 2 : (k === 1 ? 0 : H), side: short } : null;
       const fresh = this.scan(src, W, H, sq).filter(b => b.score >= 0.35).map(b => ({ ...b, t }));
-      this.seen = [...fresh, ...this.seen.filter(o => t - o.t < 0.35 && !fresh.some(f => overlap(f, o) > 0.5))];
+      this.seen = [...fresh, ...this.seen.filter(o => t - o.t < Math.max(0.35, dt * 4) && !fresh.some(f => overlap(f, o) > 0.5))];
       return '';
     }
-    const T = this.target; let event = '';
-    T.x = clamp(T.x + T.vx * dt, 0, 1); T.y = clamp(T.y + T.vy * dt, 0, 1);
+    const T = this.target; let event = ''; this.pan.live = this.tilt.live = this.steering;
+    const perPx = this.hfov / Math.max(W, H), guess = [T.x + T.vx * dt, T.y + T.vy * dt];  // where in the picture will they be now? Two guesses: from how they moved in the picture, and from their real direction minus the camera's turning. Use the one that has been closer.
+    const g2 = [0.5 + this.pan.expect(t, dt) / perPx / W, 0.5 - this.tilt.expect(t, dt) / perPx / H], known = this.steering && g2[0] === g2[0] && T.miss[1] < T.miss[0];
+    [T.x, T.y] = (known ? [g2[0], this.useTilt ? g2[1] : guess[1]] : guess).map(v => clamp(v, 0, 1)); T.guess = [guess, g2];
     let sq = { cx: T.x * W, cy: T.y * H, side: Math.max(T.size * ((t - T.crossed < 3 ? 4.5 : 3.2) + 4 * Math.min(T.lostFor, 1)), short * 0.2) };
     if (T.lostFor > LOST && this.turn % 2) sq = this.turn % 4 === 1 ? null : { ...sq, side: short };
     if (this.maybe && t - this.maybe.t < 0.5) sq = { side: Math.max(T.size * 4, short * 0.25), cx: this.maybe.x * W, cy: this.maybe.y * H };
@@ -256,6 +369,7 @@ export class Follower {
     this.seen = boxes.filter(b => b.score >= 0.35);
     if (m) {
       const was = T.lostFor, [x, y] = mid(m), k = was > 0.3 ? 1 : 0.7;
+      if (was < 0.3) T.guess.forEach((g, i) => { const d = Math.hypot((g[0] - x) * W, (g[1] - y) * H) / T.size; T.miss[i] += ((d === d ? Math.min(d, 1) : 1) - T.miss[i]) * 0.15; });
       if (was > 0.3) T.vx = T.vy = 0;
       else { const a = Math.min(1, dt / 0.15) * 0.56; T.vx = clamp(T.vx + (x - T.x) / dt * a, -1.5, 1.5); T.vy = clamp(T.vy + (y - T.y) / dt * a, -1.5, 1.5); }
       T.x += (x - T.x) * k; T.y += (y - T.y) * k; T.lostFor = 0;
@@ -263,13 +377,12 @@ export class Follower {
       const sim = colourSim(T.hist, m.hist); T.usual += (clamp(sim, 0.5, 0.95) - T.usual) * 0.05;
       if (sim > 0.7 * T.usual && !boxes.some(b => b !== m && b.score > Math.max(0.35, m.score * 0.8) && overlap(b, m) > 0.15)) T.hist = T.hist.map((v, i) => v * 0.95 + m.hist[i] * 0.05);
       if (was > LOST) event = 'found';
-      const perPx = this.hfov / Math.max(W, H);
       this.out.yaw = this.pan.update((T.x - 0.5) * W * perPx, t, dt, this.gain);
       this.out.pitch = this.useTilt ? this.tilt.update((0.5 - T.y) * H * perPx, t, dt, this.gain * 0.7) : 0;
     } else {
       const was = T.lostFor; T.lostFor += dt; T.vx *= 0.8; T.vy *= 0.8;
-      if (T.lostFor < LOST) { this.out.yaw = this.pan.coast(t, dt); this.out.pitch = this.useTilt ? this.tilt.coast(t, dt) : 0; }
-      else { if (was < LOST) { event = 'lost'; this.pan.reset(); this.tilt.reset(); } this.out = { yaw: 0, pitch: 0 }; }
+      if (T.lostFor < COAST) { if (was < LOST && T.lostFor >= LOST) event = 'lost'; this.out.yaw = this.pan.coast(t, dt); this.out.pitch = this.useTilt ? this.tilt.coast(t, dt) : 0; }
+      else { if (was < COAST) { this.pan.reset(); this.tilt.reset(); } this.out = { yaw: 0, pitch: 0 }; }
       if (T.lostFor > GIVE_UP) { this.stop(); return 'gone'; }
     }
     return event;
@@ -300,17 +413,21 @@ addEventListener('error', e => note('ERROR ' + why(e.error || e.message)));
 addEventListener('unhandledrejection', e => note('REJECTED ' + why(e.reason)));
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('osmo') || '{}'); } catch { return {}; } })();
+if (!('pan' in saved)) saved.checked = false;   // older versions didn't measure how the gimbal answers
 const store = (k, v) => { saved[k] = v; try { localStorage.setItem('osmo', JSON.stringify(saved)); } catch {} };
-for (const id of ['revPan', 'revTilt', 'useTilt', 'gain', 'quality', 'safe']) {
+for (const id of ['revPan', 'revTilt', 'useTilt', 'gain', 'quality', 'safe', 'autoRec', 'hands']) {
   const el = $(id), key = el.type === 'checkbox' ? 'checked' : 'value';
   if (id in saved) el[key] = saved[id];
-  el.addEventListener('change', () => { store(id, el[key]); apply(); if (id === 'quality' && stream) startCamera(); if (id === 'safe') restartDetector(); });
+  el.addEventListener('change', () => { store(id, el[key]); apply(); if (id === 'quality' && stream) startCamera(); if (id === 'safe') restartDetector(); if (id === 'hands') { armed = el.checked; waitText(); } });
 }
 
 let stream, detector, delegate = '', stamp = 0, looping = false, fps = 0, slowest = 0, frames = 0, lastDetect = 0;
-let device, writeChar, battery = null, busy = false, sent = 0, failed = 0, moving = false, hold = null, checking = false, leaving = false;
+let work = 0;                                // milliseconds per look
+let device, writeChar, battery = null, busy = false, sent = 0, failed = 0, moving = false, hold = null, checking = false, leaving = false, armed = !!saved.hands, zoom = 1;
 const follower = new Follower({ detect });
-function apply() { follower.gain = +$('gain').value; follower.useTilt = $('useTilt').checked; follower.delay = saved.delay || 0.2; }
+function apply() { follower.gain = +$('gain').value; follower.useTilt = $('useTilt').checked; tuneDelay(); }
+// From the world to the motor: camera and Bluetooth (measured by Check directions) plus our own thinking time
+function tuneDelay() { follower.tune(saved.pan, saved.tilt, Math.min(work || 60, 200) / 1000); }
 apply();
 
 /* Bluetooth */
@@ -336,14 +453,31 @@ async function join() {
   const write = await svc.getCharacteristic(UUID('fff5'));
   try {
     const n = await svc.getCharacteristic(UUID('fff4'));
-    n.addEventListener('characteristicvaluechanged', e => { // battery message: set 0x05, command 0x06
-      const v = e.target.value; if (v?.byteLength > 12 && v.getUint8(0) === 0x55 && v.getUint8(9) === 5 && v.getUint8(10) === 6) battery = v.getUint8(11);
-    });
+    const read = messageReader(heard); n.addEventListener('characteristicvaluechanged', e => { if (e.target.value) read(e.target.value); });
     await n.startNotifications();
   } catch (e) { note('no battery info: ' + why(e)); }
   writeChar = write; failed = 0; buttons();
-  say(saved.checked ? 'Gimbal connected. Tap a person to follow them, or drag to aim.' : stream ? 'Gimbal connected. Tap Check directions once.' : 'Gimbal connected. Now start the camera.');
+  say(saved.checked ? stream ? 'Gimbal connected. ' + ready() : 'Gimbal connected. Now start the camera.' : stream ? 'Gimbal connected. Tap Check directions once.' : 'Gimbal connected. Now start the camera.');
 }
+/* What the gimbal tells us. Only the battery message is known for sure, so the report lists all kinds. */
+const kinds = new Map(); let finder = null, pressed = false, lastPress = -1e9;
+function heard(kind, p) {
+  const t = performance.now(), k = kinds.get(kind) ?? { n: 0, from: t, moved: p.map(() => 0), first: p }; kinds.set(kind, k);
+  k.n++; k.last = p; k.t = t; if (p.length === k.first.length) p.forEach((v, i) => { k.moved[i] |= v ^ k.first[i]; });
+  if (kind === '05:06' && p[0] <= 100) battery = p[0];
+  if (finder) return finder.add(kind, p, t / 1000);
+  const b = saved.button; if (!b || b.kind !== kind) return;
+  const now = isPressed(b, kind, p); if (now && (!pressed || b.at === undefined) && t - lastPress > 600) { lastPress = t; note('gimbal button'); bigButton(); } pressed = now;
+}
+$('learn').onclick = async () => {
+  if (!writeChar || finder) return; $('panel').hidden = true; stopAll(); store('button', null); buttons(); finder = new ButtonFinder(); const was = writeChar;
+  say("Hold still. Don't touch any gimbal button…"); await wait(3500); finder.pressing = true;
+  say("Now press the gimbal's record button 3 times, about one second apart."); await wait(8000);
+  const f = finder; finder = null; if (was !== writeChar) return say('The connection dropped. Try again.');
+  const b = f.result(); note('button: ' + JSON.stringify(b)); if (b) { store('button', b); pressed = false; lastPress = performance.now(); }
+  say(b ? "Got it. The gimbal's button now starts and stops following." : f.rest.size + f.kinds.size ? "The gimbal didn't report that button in a way this page understands. Copy the report for Claude, it helps to add it." : "The gimbal doesn't send any messages, so its button can't be used here."); buttons();
+};
+$('forget').onclick = () => { store('button', null); say('Button forgotten.'); buttons(); };
 async function gone() {                      // lost the connection: try to get it back by ourselves
   const wanted = leaving, had = !!writeChar; leaving = false; writeChar = null; buttons(); if (wanted) return say('Gimbal disconnected.'); if (!had) return;
   const was = follower.target; say('Gimbal connection lost. Reconnecting…');
@@ -363,13 +497,19 @@ async function send(yaw, pitch) {
   finally { busy = false; }
 }
 // Each command lasts 0.3 s, so the gimbal should stop by itself if the page freezes.
-setInterval(async () => {
+// A fresh look sends its command at once; the timer only fills the gaps.
+let lastSend = 0, again = false;
+async function pump(fresh) {
+  if (busy) { again ||= !!fresh; return; }
+  const t = performance.now(); if (!fresh && t - lastSend < (hold ? 45 : 90)) return;
   let cmd = null;
   if (hold) cmd = hold;
   else if (follower.target) cmd = performance.now() - lastDetect > 500 ? { yaw: 0, pitch: 0 } : follower.out;
-  if (cmd) { moving = true; await send(cmd.yaw, cmd.pitch); }
+  if (cmd) { moving = true; lastSend = t; await send(cmd.yaw, cmd.pitch); }
   else if (moving && (!writeChar || await send(0, 0))) moving = false;
-}, 60);
+  if (again) { again = false; pump(true); }
+}
+setInterval(pump, 30);
 
 /* Check directions: turn a little, watch which way the picture moves */
 const small = canvas(96, 54, { willReadFrequently: true });
@@ -377,75 +517,107 @@ function glance() {
   small.drawImage(video, 0, 0, 96, 54); const d = small.getImageData(0, 0, 96, 54).data, o = new Float32Array(96 * 54);
   for (let i = 0; i < o.length; i++) o[i] = d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]; return o;
 }
-export function pictureShift(a, b, W = 96, H = 54, R = 14) { // how far picture b moved compared with a, in small pixels
-  let best = Infinity, bx = 0, by = 0;
-  for (let dy = -8; dy <= 8; dy++) for (let dx = -R; dx <= R; dx++) {
+// How far picture b moved compared with a, in small pixels (with fractions), searching around (cx, cy)
+export function pictureShift(a, b, cx = 0, cy = 0, R = 6, W = 96, H = 54) {
+  const V = Math.max(4, R >> 1), miss = (dx, dy) => {
     let s = 0, n = 0;
     for (let y = Math.max(0, dy); y < H + Math.min(0, dy); y += 2) for (let x = Math.max(0, dx); x < W + Math.min(0, dx); x += 2) { s += Math.abs(b[y * W + x] - a[(y - dy) * W + x - dx]); n++; }
-    s = s / n + 0.15 * (Math.abs(dx) + Math.abs(dy)); if (s < best) { best = s; bx = dx; by = dy; }
-  }
-  return [bx, by];
+    return n > 200 ? s / n + 0.15 * (Math.abs(dx - cx) + Math.abs(dy - cy)) : 1e9;
+  };
+  cx = Math.round(cx); cy = Math.round(cy); let best = Infinity, bx = 0, by = 0;
+  for (let dy = cy - V; dy <= cy + V; dy++) for (let dx = cx - R; dx <= cx + R; dx++) { const s = miss(dx, dy); if (s < best) { best = s; bx = dx; by = dy; } }
+  const part = (l, r) => l < 1e9 && r < 1e9 && l + r > 2 * best ? clamp((l - r) / (2 * (l + r - 2 * best)), -0.5, 0.5) : 0;
+  return [bx + part(miss(bx - 1, by), miss(bx + 1, by)), by + part(miss(bx, by - 1), miss(bx, by + 1))];
 }
-async function nudge(yaw, pitch) {
-  let a = glance(), x = 0, y = 0, began = 0; hold = { yaw, pitch }; const from = performance.now();
-  while (performance.now() < from + 900) {
-    await wait(50); const b = glance(), [dx, dy] = pictureShift(a, b), now = performance.now(); x += dx; y += dy; a = b;
-    if (!began && Math.hypot(x, y) >= 2) began = now - from;
+async function nudge(yaw, pitch) {           // turn one way and back, and write down how the picture moved
+  const HALF = 900, a = glance(), list = []; let x = 0, y = 0, far = [0, 0]; const from = performance.now(); hold = { yaw, pitch }; pump(true);
+  for (let t = 0, back = false; t < 2 * HALF + 500;) {
+    await wait(25); t = performance.now() - from;
+    if (t >= HALF && !back) { back = true; hold = { yaw: -yaw, pitch: -pitch }; pump(true); }
+    if (t >= 2 * HALF && hold) hold = null;
+    const at = performance.now() - from; [x, y] = pictureShift(a, glance(), x, y, Math.round(6 * zoom)); list.push([at / 1000, x, y]);
+    if (Math.hypot(x, y) > Math.hypot(...far)) far = [x, y];
   }
-  hold = { yaw: -yaw, pitch: -pitch }; await wait(900); hold = null; await wait(500); return [x, y, began / 1000];
+  hold = null; await wait(300); return { far, list, half: HALF / 1000 };
+}
+function learnAxis(name, r, speed, k) {      // k: 1 = left/right, 2 = up/down
+  const deg = follower.hfov / Math.max(video.videoWidth, video.videoHeight) * (video.videoWidth / 96), m = fitMotor(r.list.map(q => [q[0], q[k] * deg]), speed, r.half); if (!m) return;
+  m.scale = Math.abs(m.scale); const good = m.miss < 1.6 && m.scale > 0.4 && m.scale < 2.2;
+  note(`${name}: answers after ${m.lag.toFixed(2)} s, motor ${m.motor.toFixed(2)} s, speed x${m.scale.toFixed(2)}, misfit ${m.miss.toFixed(1)} deg, ${r.list.length} looks${good ? '' : ', not used'}`);
+  store(name, good ? { lag: +m.lag.toFixed(3), motor: +Math.max(0.03, m.motor).toFixed(3), scale: +m.scale.toFixed(3) } : null);
 }
 $('check').onclick = async () => {
   if (!stream || !writeChar || checking) return say(!stream ? 'Start the camera first.' : 'Connect the gimbal first.');
   checking = true; stopAll(); buttons(); $('panel').hidden = true;
   say('Checking directions. Keep the handle still and point at something with detail…'); await wait(700);
   const flip = (id, v) => { $(id).checked = v; store(id, v); };
-  flip('revPan', false); flip('revTilt', false);
-  const [px, py, d1] = await nudge(25, 0), [tx, ty] = await nudge(0, 18); checking = false; freeAt = performance.now();
-  note(`directions: right moved picture ${px},${py}; up moved picture ${tx},${ty}`);
+  store('proven', false); flip('revPan', false); flip('revTilt', false);
+  const p = await nudge(25, 0), u = await nudge(0, 18), [px, py] = p.far, [tx, ty] = u.far; checking = false; freeAt = performance.now();
+  note(`directions: right moved picture ${px.toFixed(0)},${py.toFixed(0)}; up moved picture ${tx.toFixed(0)},${ty.toFixed(0)}`);
   const okPan = Math.abs(px) >= 5 && Math.abs(px) > Math.abs(py), okTilt = Math.abs(ty) >= 4 && Math.abs(ty) > Math.abs(tx);
   if (okPan) flip('revPan', px > 0);         // camera turns right: the scene moves left
   if (okTilt) flip('revTilt', ty < 0);       // camera turns up: the scene moves down
-  if (okPan && d1) { store('delay', clamp(d1 - 0.03, 0.1, 0.45)); apply(); note(`delay ${d1.toFixed(2)} s`); }
+  if (okPan) learnAxis('pan', p, 25, 1); if (okTilt) learnAxis('tilt', u, 18, 2); apply();
   if (okPan && okTilt) store('checked', true);
-  say(okPan && okTilt ? 'Directions set. Tap a person to follow them, or drag to aim.'
+  say(okPan && okTilt ? 'Directions set. Tap Follow, or tap a person. Drag to aim.'
     : okPan ? 'Left/right is set, but up/down was unclear. Try again facing something with more detail.'
     : okTilt ? 'Up/down is set, but left/right was unclear. Try again facing something with more detail.'
     : "I couldn't see the gimbal move. Check that it's balanced and on, face something with detail, and try again.");
   buttons();
 };
 
+const ready = () => $('hands').checked && armed ? 'Hands-free: keep the rider in the middle for a moment.' : 'Tap Follow for the person in the middle, or tap anyone.';
+function waitText() { if (stream && detector && !follower.target && !follower.want) say(ready()); }
+
 /* Camera */
-$('camera').onclick = startCamera; $('cams').onchange = startCamera;
-let opening = false;
-async function startCamera() {
+$('camera').onclick = () => startCamera(); $('cams').onchange = () => startCamera();
+let opening = false, zooms = [], base = 1, dark = 0, repairs = 0;
+$('zoom').onclick = async () => {
+  const to = zooms[(zooms.indexOf(zoom) + 1) % zooms.length], track = stream?.getVideoTracks()[0]; if (!to || !track) return;
+  try { await track.applyConstraints({ advanced: [{ zoom: to * base }] }); const k = to / zoom; zoom = to; follower.zoomed(k); } catch (e) { note('zoom: ' + why(e)); zooms = []; say("Zoom doesn't work with this camera."); } buttons();
+};
+// iOS sometimes shows a black or frozen picture although the camera is running. Attach it again, then open it again.
+let still = 0, stillAt = -1;
+setInterval(() => {
+  if (!stream || opening || checking || swapping || document.hidden || !looping) { dark = still = 0; return; }
+  still = video.currentTime === stillAt ? still + 1 : 0; stillAt = video.currentTime;
+  if (!follower.target && !follower.want) { try { const p = follower.pixels(); let top = 0; for (let i = 0; i < p.length; i += 388) top = Math.max(top, p[i], p[i + 1], p[i + 2]); dark = top < 5 ? dark + 1 : 0; if (!dark && !still) repairs = 0; } catch {} }
+  if (repairs > 2 || (dark < 3 && still < 3)) return;
+  const frozen = still >= 3; dark = still = 0; note(`${frozen ? 'frozen' : 'black'} picture, repair ${repairs + 1}`); repairs++;
+  if (repairs === 1 || recorder) { const s = stream; video.srcObject = null; video.srcObject = s; video.play().catch(() => {}); if (looping) next(); }
+  else if (repairs === 2) startCamera(true);
+  else say(frozen ? 'The picture is frozen. Close the page and open it again.' : 'The picture is black. Is something covering the lens?');
+}, 1000);
+async function startCamera(plain) {
+  plain = plain === true;
   if (recorder) return say('Stop recording before changing the camera.');
   if (opening) return; opening = true; stopAll(); $('camera').disabled = true; say('Starting the camera…');
   try {
+    if (stream && zoom !== 1) try { await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: base }] }); } catch {}
     stream?.getTracks().forEach(t => t.stop());
     const id = $('cams').value, [w, h, rate] = $('quality').value.split('x').map(Number);
     const v = { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: rate }, ...(id ? { deviceId: { exact: id } } : { facingMode: 'environment' }) };
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: true }); }
-    catch (e) { note('with sound: ' + why(e)); stream = await navigator.mediaDevices.getUserMedia({ video: v }); }
+    const fast = rate > 40 && !plain && { ...v, frameRate: { min: 50, ideal: rate } }; let got = null, err;   // some phones only give 60 when it is demanded
+    for (const ask of [fast && { video: fast, audio: true }, { video: v, audio: true }, { video: v }]) if (ask && !got) try {
+      got = await navigator.mediaDevices.getUserMedia(ask); const q = got.getVideoTracks()[0].getSettings?.() || {};
+      if (ask.video === fast && Math.max(q.width || 0, q.height || 0) < w * 0.9) { note(`demanding ${rate} fps gave only ${q.width}x${q.height}`); got.getTracks().forEach(t => t.stop()); got = null; }
+    } catch (e) { err = e; note(`camera${ask.video === fast ? ` at ${rate} fps` : ask.audio ? ' with sound' : ''}: ${why(e)}`); if (e?.name === 'NotAllowedError' && !ask.audio) break; }
+    if (!got) throw err; stream = got;
     video.srcObject = stream; await video.play();
-    const track = stream.getVideoTracks()[0]; let s = track.getSettings?.() || {}, c = {}; const big = q => Math.max(q.width || 0, q.height || 0);
+    const track = stream.getVideoTracks()[0]; const s = track.getSettings?.() || {}; let c = {};
     try { c = track.getCapabilities?.() || {}; note(`camera offers up to ${c.width?.max}x${c.height?.max}, ${c.frameRate?.max} fps`); } catch {}
-    if (rate > 40 && s.frameRate < 50) {     // some phones only give 60 when it is demanded
-      const size = { width: { ideal: w }, height: { ideal: h } };
-      try { await track.applyConstraints({ ...size, frameRate: { min: 50, ideal: rate } }); const n = track.getSettings(); note(`demanding ${rate} fps gave ${n.width}x${n.height}@${n.frameRate}`); if (big(n) < w * 0.9) await track.applyConstraints({ ...size, frameRate: { ideal: rate } }); }
-      catch (e) { note(`demanding ${rate} fps: ${why(e)}`); }
-      s = track.getSettings();
-    }
     track.addEventListener('ended', () => { say('The camera stopped. Tap Start camera.'); stream = null; stopAll(); buttons(); });
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && !/front|facetime/i.test(d.label));
     $('cams').replaceChildren(new Option('Main camera (automatic)', ''), ...cams.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId))); $('cams').value = id;
     const name = id ? $('cams').selectedOptions[0]?.text || '' : ''; // how wide the lens sees, across the long side
-    follower.hfov = /ultra/i.test(name) ? 100 : /tele/i.test(name) ? 26 : 65;
+    follower.hfov = /ultra/i.test(name) ? 100 : /tele/i.test(name) ? 26 : 65; zoom = 1; base = s.zoom || 1; zooms = c.zoom ? [1, 2, 3].filter(z => z * base <= c.zoom.max) : []; if (c.zoom) note(`zoom ${c.zoom.min} to ${c.zoom.max}, now ${s.zoom}`);
+    dark = 0;
     note(`camera ${s.width}x${s.height}@${Math.round(s.frameRate || 0)} "${track.label}" sound:${stream.getAudioTracks().length}`);
     awake();
     if (!detector) { say('Loading person detection (about 25 MB the first time)…'); await loadDetector(); }
     await pace();
     if (!looping) { looping = true; next(); }
-    say((rate > 40 && s.frameRate < 50 ? `Your iPhone gives web pages ${quality()} here, not ${rate}. ` : '') + (!writeChar ? 'Ready. Connect the gimbal, or tap a person to try it on screen.' : saved.checked ? 'Tap a person to follow them, or drag to aim.' : 'Now tap Check directions once.'));
+    say((rate > 40 && s.frameRate < 50 ? `Your iPhone gives web pages ${quality()} here, not ${rate}. ` : '') + (!writeChar ? 'Ready. Connect the gimbal, or tap a person to try it on screen.' : saved.checked ? ready() : 'Now tap Check directions once.'));
   } catch (e) { stream?.getTracks().forEach(t => t.stop()); stream = null; say(`Couldn't start (${why(e)}). Tap Start camera to try again.`); }
   opening = false; shown = null; camFps = 0; $('camera').disabled = false; buttons();
 }
@@ -471,9 +643,9 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { if 
 
 /* Person detection. The files are kept on the phone after the first time. */
 const LIB = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32', MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
-const box = (mode, fn) => new Promise((ok, no) => {
-  const r = indexedDB.open('osmo', 1); r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onerror = () => no(r.error);
-  r.onsuccess = () => { const db = r.result, tx = db.transaction('files', mode), q = fn(tx.objectStore('files')); tx.oncomplete = () => { ok(q.result); db.close(); }; tx.onerror = tx.onabort = () => { no(tx.error); db.close(); }; };
+const box = (mode, fn, shelf = 'files') => new Promise((ok, no) => {
+  const r = indexedDB.open('osmo', 2); r.onupgradeneeded = () => { for (const s of ['files', 'film']) if (!r.result.objectStoreNames.contains(s)) r.result.createObjectStore(s); }; r.onerror = () => no(r.error);
+  r.onsuccess = () => { const db = r.result, tx = db.transaction(shelf, mode), q = fn(tx.objectStore(shelf)); tx.oncomplete = () => { ok(q.result); db.close(); }; tx.onerror = tx.onabort = () => { no(tx.error); db.close(); }; };
 });
 async function keep(url) {
   try { const f = await Promise.race([box('readonly', s => s.get(url)), wait(4000)]); if (f?.byteLength > 1000) return f; } catch {}
@@ -519,7 +691,7 @@ function detect(src) {
 }
 
 /* Main loop */
-let seenTime = -1, lastRun = 0, freeAt = 0, slowSaid = false, work = 0, errors = 0, swapping = false;
+let seenTime = -1, lastRun = 0, freeAt = 0, slowSaid = false, errors = 0, swapping = false;
 let round = 0, camFps = 0, shown = null;
 const next = () => { const me = ++round, go = (now, meta) => { if (me !== round) return; count(meta); tick(); }; if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(go); else requestAnimationFrame(go); };
 setInterval(() => { if (looping && stream && !checking && !swapping && performance.now() - Math.max(lastRun, freeAt) > 1500 && !document.hidden) { note('loop restarted'); next(); } }, 1500);
@@ -532,26 +704,60 @@ const quality = () => { const w = video.videoWidth, h = video.videoHeight, short
 function tick() {
   next();
   const W = video.videoWidth, H = video.videoHeight, now = performance.now(), active = follower.target || follower.want;
-  if (!stream || !W || swapping || checking || now - lastRun < (active ? 24 : 80) || (video.currentTime === seenTime && now - lastRun < 1000)) return;
+  if (!stream || !W || swapping || checking || now - lastRun < (active ? 24 : armed && $('hands').checked || now - touched < 60000 ? 80 : 250) || (video.currentTime === seenTime && now - lastRun < 1000)) return;
   seenTime = video.currentTime; const dt = (now - lastRun) / 1000; lastRun = now;
-  let event;
+  let event; follower.steering = !!writeChar; if (!active) handsFree(now);
   try { event = follower.frame(video, W, H, now / 1000); errors = 0; } catch (e) {
     note('detection: ' + why(e));
     if (++errors === 3 && delegate === 'GPU') { swapping = true; loadDetector('CPU').catch(x => say(`Detection problem (${why(x)}). Reload the page.`)).finally(() => { swapping = false; }); }
     return;
   }
-  lastDetect = performance.now(); if (active) work += (lastDetect - now - work) * 0.1; if (active) { fps += (1 / Math.max(dt, 0.001) - fps) * 0.1; frames++; if (dt < 2) slowest = Math.max(slowest * 0.98, dt); }
-  if (event === 'locked') say(writeChar ? 'Following.' : 'Following on screen only. Connect the gimbal to make it turn.');
+  lastDetect = performance.now(); if (active) { work += (lastDetect - now - work) * (work ? 0.1 : 1); tuneDelay(); if (follower.target) pump(true); } if (active) { fps += (1 / Math.max(dt, 0.001) - fps) * 0.1; frames++; if (dt < 2) slowest = Math.max(slowest * 0.98, dt); }
+  watchSteering(event, now);
+  if (event === 'locked') { say(!writeChar ? 'Following on screen only. Connect the gimbal to make it turn.' : saved.checked ? 'Following.' : 'Following. If it turns the wrong way, tap Stop, then Check directions.'); if ($('autoRec').checked && !recorder) startRecording(true); }
   if (event === 'nobody') say("I can't see a person there. Tap right on them, or get a bit closer.");
-  if (event === 'lost') say('Lost them. Looking…');
+  if (event === 'lost') say(writeChar && !saved.proven && now - ride?.t < 4000 && Math.abs(leftBy) > 15 && leftBy * follower.pan.cmd > 0 ? 'Lost them. If the camera turned away from them, tap Check directions again in Settings.' : 'Lost them. Looking…');
   if (event === 'found') say('Found them again.');
-  if (event === 'gone') say('Lost them. Tap the person to start again.');
+  if (event === 'gone') { say($('hands').checked && armed ? 'Lost them. Waiting for someone in the middle.' : 'Lost them. Tap Follow or tap the person to start again.'); if (recorder?.auto) finish(); }
   if (frames > 60 && fps < 7 && !slowSaid && follower.target) { slowSaid = true; say('Following is running slowly on this phone. Choose 1080p, 30 fps in Settings, close other apps and let the phone cool down.'); }
+  if (event === 'gone') rideOver();
   if (event) buttons();
   draw(W, H);
 }
-function stopAll(text) { follower.stop(); hold = null; if (text) say(text); buttons(); }
-$('stop').onclick = () => stopAll('Stopped. Tap a person to follow them, or drag to aim.');
+/* One button for everything: also what the gimbal's own button does */
+function followMiddle() {
+  if (!stream || !detector) return say('Start the camera first.'); armed = $('hands').checked;
+  const b = follower.middle(); if (!b) return say(armed ? 'Nobody in view yet. Waiting for someone in the middle.' : 'I can\'t see anyone yet. Point the camera at the rider.');
+  follower.select(b.x + b.w / 2, b.y + b.h / 2); buttons();
+}
+function bigButton() { touched = performance.now(); if (follower.target || follower.want) $('stop').onclick(); else if (recorder) finish(); else followMiddle(); }
+$('follow').onclick = followMiddle;
+let touched = performance.now(), near = null; addEventListener('pointerdown', () => { touched = performance.now(); }, true);
+function handsFree(now) {                    // someone who stays in the middle for a moment is the rider
+  if (!$('hands').checked || !armed || checking || hold || finger || finder) { near = null; return; }
+  const b = follower.middle(0.12); if (!b) { if (near && now - near.seen > 400) near = null; return; }
+  if (!near) near = { from: now, seen: now }; near.seen = now;
+  if (now - near.from > 1200) { near = null; follower.select(b.x + b.w / 2, b.y + b.h / 2); buttons(); }
+}
+/* Remember how well the steering did, for the report */
+let ride = null, rides = [], leftBy = 0;
+function watchSteering(event, now) {
+  const T = follower.target, W = video.videoWidth, H = video.videoHeight, deg = follower.hfov / Math.max(W, H);
+  if (event === 'locked') { rideOver(); ride = { t: now, last: now, turned: 0, off: [], trail: [], lost: 0, next: 0 }; }
+  if (!ride) return; if (event === 'lost') ride.lost++;
+  if (T && T.lostFor === 0) {
+    const x = (T.x - 0.5) * W * deg, y = (0.5 - T.y) * H * deg; if (now - ride.t > 1000) ride.off.push(Math.abs(x)); if (ride.off.length > 5000) ride.off.splice(0, 1000);
+    leftBy = x; ride.turned += Math.abs(follower.out.yaw) * Math.min(0.2, (now - ride.last) / 1000); ride.last = now; if (now > ride.next) { ride.next = now + 200; ride.trail.push(`${((now - ride.t) / 1000).toFixed(1)} ${x.toFixed(0)} ${y.toFixed(0)} ${follower.out.yaw.toFixed(0)} ${follower.out.pitch.toFixed(0)}`); if (ride.trail.length > 100) ride.trail.shift(); }
+  }
+}
+function rideOver() {
+  if (!ride) return; const o = ride.off.sort((a, b) => a - b), at = q => (o[Math.floor(o.length * q)] ?? 0).toFixed(1);
+  note(`followed ${((performance.now() - ride.t) / 1000).toFixed(0)} s, off centre typical ${at(.5)} worst ${at(.95)} deg, lost ${ride.lost} times, ${fps.toFixed(0)} checks/s, delay ${follower.pan.delay.toFixed(2)}${writeChar ? '' : ', no gimbal'}`); if (writeChar && ride.turned > 40 && performance.now() - ride.t > 8000 && at(.5) < 10) store('proven', true);   // the directions are clearly right
+  rides.push(ride.trail); if (rides.length > 2) rides.shift(); ride = null;
+}
+function stopAll(text) {
+  rideOver(); follower.stop(); hold = null; if (text) say(text); buttons(); }
+$('stop').onclick = () => { const h = $('hands').checked; armed = false; if (recorder?.auto) finish(); stopAll(h ? 'Stopped. Hands-free is paused until you tap Follow.' : 'Stopped. Tap Follow, or tap a person.'); };
 
 /* Touch: tap a person to follow, drag to aim */
 let finger = null;
@@ -565,10 +771,10 @@ overlay.addEventListener('pointermove', e => {
 });
 const lift = e => {
   if (e.pointerId !== finger?.id) return; const f = finger; finger = null; hold = null;
-  if (f.aim || e.type !== 'pointerup' || !detector) { if (f.aim && writeChar) say('Tap a person to follow them, or drag to aim.'); return; }
+  if (f.aim || e.type !== 'pointerup' || !detector) { if (f.aim && writeChar) say(ready()); return; }
   const W = video.videoWidth, H = video.videoHeight, v = view(W, H), x = (f.x - v.ox) / v.s / W, y = (f.y - v.oy) / v.s / H;
   if (x < 0 || y < 0 || x > 1 || y > 1) return;
-  follower.select(x, y); say('Looking there…'); buttons();
+  armed = $('hands').checked; follower.select(x, y); say('Looking there…'); buttons();
 };
 overlay.addEventListener('pointerup', lift); overlay.addEventListener('pointercancel', lift); overlay.addEventListener('contextmenu', e => e.preventDefault());
 
@@ -580,6 +786,7 @@ function draw(W, H) {
   if (T) { g.setLineDash(T.lostFor > 0.15 ? [8, 6] : []); rect({ x: T.x - T.w / 2, y: T.y - T.h / 2, w: T.w, h: T.h }, '#ffb12b', 3); g.setLineDash([]); }
   else if (q) { g.strokeStyle = '#ffb12b'; g.lineWidth = 3; g.beginPath(); g.arc(X(q.x), Y(q.y), 26, 0, 7); g.stroke(); }
   else if (!hold) follower.seen.forEach(b => rect(b, 'rgb(255 255 255/.8)', 2));
+  $('stage').dataset.state = T ? T.lostFor > 0.3 ? 'lost' : 'on' : '';
   if (finger?.aim) { g.strokeStyle = '#ffb12b'; g.lineWidth = 4; g.beginPath(); g.arc(finger.x, finger.y, 14, 0, 7); g.moveTo(finger.x, finger.y); g.lineTo(finger.nx, finger.ny); g.stroke(); }
   $('stats').textContent = [quality(), T && `${fps.toFixed(0)} checks/s`, battery !== null && `gimbal ${battery}%`, recorder && `recording ${clock((performance.now() - recStart) / 1000)}`].filter(Boolean).join(' · ');
 }
@@ -587,21 +794,39 @@ const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(
 
 /* Recording */
 let recorder = null, clips = [], recStart = 0;
-$('record').onclick = () => {
-  if (recorder) return finish();             // never start a second one while a first is unfinished
+$('record').onclick = () => recorder ? finish() : startRecording(false);   // never start a second one while a first is unfinished
+function startRecording(auto) {
   const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)), s = stream.getVideoTracks()[0].getSettings?.() || {};
   const rate = (video.videoHeight * video.videoWidth > 3e6 ? 40e6 : 16e6) * ((s.frameRate || 30) > 40 ? 1.5 : 1); let r;
   try { r = new MediaRecorder(stream, { ...(type && { mimeType: type }), videoBitsPerSecond: rate, audioBitsPerSecond: 128e3 }); } catch (e) { return say(`Can't record here (${why(e)}).`); }
-  const me = { r, chunks: [], size: 0, from: performance.now(), asked: false, type };
+  const me = { r, chunks: [], size: 0, from: performance.now(), asked: false, type, auto, id: Date.now(), waiting: 0 };
   r.ondataavailable = e => {
-    if (!e.data.size) return; me.chunks.push(e.data); const was = me.size; me.size += e.data.size; me.last = performance.now();
+    if (!e.data.size) return; me.chunks.push(e.data); const was = me.size; me.size += e.data.size; me.last = performance.now(); rescueCopy(me, e.data);
     if (was < 5e8 && me.size >= 5e8) say('This clip is getting big. Stop and save it soon.');
   };
   r.onerror = e => note('recording error: ' + why(e.error));
   r.onstop = () => keepClip(me);
   try { r.start(1000); } catch (e) { return say(`Can't record here (${why(e)}).`); }
   recorder = me; recStart = me.from; say(follower.target ? 'Recording and following.' : 'Recording.'); buttons();
+}
+/* A copy of every second goes to the phone's storage, in case the page crashes before the clip is saved */
+async function rescueCopy(me, data) {
+  if (me.noCopy) return; if (me.waiting > 4) { me.noCopy = true; return note('safety copy too slow, stopped'); }
+  me.waiting++; const n = me.chunks.length;
+  try { await box('readwrite', s => s.put({ data, type: me.type }, [me.id, n]), 'film'); } catch (e) { me.noCopy = true; note('no safety copy: ' + why(e)); }
+  me.waiting--;
+}
+const dropCopy = id => box('readwrite', s => s.delete(IDBKeyRange.bound([id, 0], [id, 1e9])), 'film').catch(() => {});
+let orphans = [];
+const mine = Date.now(); box('readonly', s => s.getAllKeys(), 'film').then(k => { orphans = [...new Set((k || []).map(q => q[0]))].filter(id => id < mine); if (orphans.length) { say('A clip from last time was not saved. Tap Get back unsaved clip.'); buttons(); } }).catch(() => {});
+$('rescue').onclick = async () => {
+  $('rescue').disabled = true;
+  for (const id of orphans) try { const p = await box('readonly', s => s.getAll(IDBKeyRange.bound([id, 0], [id, 1e9])), 'film'); if (p.length) clips.push(pack(p.map(q => q.data), p[0].type, id)); } catch (e) { note('rescue: ' + why(e)); }
+  note(`rescued ${orphans.length}`); orphans = []; $('rescue').disabled = false; say(clips.length ? 'Got it back. Tap Save.' : "That clip couldn't be read."); buttons();
 };
+function pack(chunks, type, id) {
+  const mime = (type || 'video/mp4').split(';')[0], f = new File(chunks, `ride-${new Date(id).toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${mime.includes('webm') ? 'webm' : 'mp4'}`, { type: mime }); f.id = id; return f;
+}
 function finish() {
   const me = recorder; if (me.asked) return; me.asked = true; note('stop pressed, recorder was ' + me.r.state);
   try { if (me.r.state !== 'inactive') { me.r.stop(); setTimeout(() => keepClip(me), 4000); return; } } catch (e) { note('stop: ' + why(e)); }
@@ -609,42 +834,48 @@ function finish() {
 }
 function keepClip(me) {                      // runs once per recording, even if iOS ended it by itself
   if (me.done) return; me.done = true; if (recorder === me) recorder = null;
-  const mime = (me.r.mimeType || me.type || 'video/mp4').split(';')[0], ext = mime.includes('webm') ? 'webm' : 'mp4', sec = ((me.asked ? performance.now() : me.last || performance.now()) - me.from) / 1000;
-  if (me.chunks.length) clips.push(new File(me.chunks, `ride-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${ext}`, { type: mime }));
+  const mime = me.r.mimeType || me.type, sec = ((me.asked ? performance.now() : me.last || performance.now()) - me.from) / 1000;
+  if (me.chunks.length) clips.push(pack(me.chunks, mime, me.id));
   const mb = clips.reduce((a, c) => a + c.size, 0) / 1e6; note(`clip ${clock(sec)} ${mime}, ${mb.toFixed(0)} MB waiting${me.asked ? '' : ', ended by itself'}`);
   say(!me.chunks.length ? 'Nothing was recorded. Try again.' : !me.asked ? `The recording stopped by itself after ${clock(sec)}. That part is kept. Tap Save.`
-    : mb > 700 ? `Clip ready. ${mb.toFixed(0)} MB is waiting, so save now before you film more.` : 'Clip ready. Tap Save before you close this page.'); buttons();
+    : mb > 700 ? `Clip ready. ${mb.toFixed(0)} MB is waiting, so save now before you film more.` : me.auto && armed ? `Clip kept (${clips.length} to save). Waiting for the next rider in the middle.`
+    : me.auto && $('hands').checked ? `Clip kept (${clips.length} to save). Hands-free is paused until you tap Follow.` : 'Clip ready. Tap Save before you close this page.'); buttons();
 }
 setInterval(() => {                          // iOS can end a recording without telling the page
   const me = recorder; if (!me || me.asked) return;
   me.idle = me.r.state === 'inactive' ? (me.idle || 0) + 1 : 0; if (me.idle > 3) keepClip(me);
 }, 500);
 $('save').onclick = async () => {
-  const list = clips.slice(), done = () => { clips = clips.filter(c => !list.includes(c)); say('Saved.'); buttons(); };
+  const list = clips.slice(), done = () => { cleared(list); say('Saved.'); };
   if (navigator.canShare?.({ files: list })) { try { await navigator.share({ files: list }); return done(); } catch (e) { if (e.name === 'AbortError') return; note('share: ' + why(e)); } }
   $('clipList').replaceChildren(...list.map((c, i) => { const p = document.createElement('p'), a = document.createElement('a'); a.href = URL.createObjectURL(c); a.download = c.name; a.textContent = `Download clip ${i + 1} (${(c.size / 1e6).toFixed(1)} MB)`; p.append(a); return p; }));
   $('clipBox').hidden = false;
 };
+const cleared = list => { list.forEach(c => dropCopy(c.id)); clips = clips.filter(c => !list.includes(c)); buttons(); };
+$('clipClear').onclick = () => { cleared(clips.slice()); $('clipBox').hidden = true; say('List cleared.'); };
 $('clipClose').onclick = () => { $('clipBox').hidden = true; };
 addEventListener('beforeunload', e => { if (clips.length || recorder) e.preventDefault(); });
 
 /* Buttons and report */
 function buttons() {
   const cam = !!stream, gim = !!writeChar, busyNow = !!(follower.target || follower.want), rec = !!recorder, show = (id, v) => { $(id).hidden = !v; };
-  show('camera', !cam); show('connect', !gim); show('check', cam && gim && !saved.checked && !checking); show('stop', busyNow); show('record', cam && !checking); show('save', clips.length > 0 && !rec);
+  show('camera', !cam); show('connect', !gim); show('check', cam && gim && !saved.checked && !checking); show('stop', busyNow); show('follow', cam && !!detector && !busyNow && !checking); show('zoom', cam && zooms.length > 1); show('rescue', orphans.length > 0 && !rec && !busyNow); $('stage').toggleAttribute('data-rec', rec); $('zoom').textContent = zoom + '×'; $('follow').textContent = $('hands').checked && !armed ? 'Follow (resume)' : 'Follow'; if (!busyNow) $('stage').dataset.state = ''; show('record', cam && !checking); show('save', clips.length > 0 && !rec);
   $('record').textContent = rec ? 'Stop recording' : 'Record'; $('record').setAttribute('aria-pressed', String(rec)); $('record').disabled = !window.MediaRecorder;
-  $('save').textContent = clips.length > 1 ? `Save ${clips.length} clips` : 'Save clip'; $('leave').hidden = !gim; $('again').hidden = !(cam && gim);
+  $('save').textContent = clips.length > 1 ? `Save ${clips.length} clips` : 'Save clip'; $('leave').hidden = !gim; $('again').hidden = !(cam && gim); $('learn').hidden = !gim; $('forget').hidden = !saved.button; $('learn').textContent = saved.button ? "Learn the gimbal's button again" : "Use the gimbal's record button";
 }
 $('leave').onclick = () => { $('panel').hidden = true; $('connect').onclick(); }; $('again').onclick = () => $('check').onclick();
 $('settings').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('settings').setAttribute('aria-expanded', String(!p.hidden)); };
+const hex = p => p.slice(0, 40).map(b => b.toString(16).padStart(2, '0')).join('');
 $('report').onclick = async () => {
   const s = stream?.getVideoTracks()[0]?.getSettings?.() || {};
   const text = [`Rider Tracker ${VERSION}`, navigator.userAgent, `camera ${s.width}x${s.height}@${s.frameRate} lens ${follower.hfov}, really ${video.videoWidth}x${video.videoHeight} ${camFps.toFixed(1)} fps on screen, asked ${$('quality').value}`, `detection ${delegate}, ${fps.toFixed(1)} checks/s, ${work.toFixed(0)} ms each, slowest ${(slowest * 1000).toFixed(0)} ms, ${frames} checks`,
-    `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)}`, ...log].join('\n');
+    `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)} zoom ${zoom}`, ...log, ...rides.map(r => 'steering (s, right, up, turn, tilt): ' + r.join(' | ')),
+    ...[...kinds].map(([k, v]) => `heard ${k} x${v.n} ${(v.n / Math.max(1, (v.t - v.from) / 1000)).toFixed(1)}/s last ${hex(v.last)} changes ${hex(v.moved)}`)].join('\n');
   $('reportText').value = text; $('reportText').hidden = false;
   try { await navigator.clipboard.writeText(text); say('Report copied. Paste it to Claude.'); } catch { $('reportText').select(); say('Select the report text and copy it.'); }
 };
 buttons();
+setTimeout(() => { if (!navigator.bluetooth && !stream && !opening && !orphans.length) say('This browser can\'t reach the gimbal. Open this page in the Bluefy app. Here you can only try the tracking.'); }, 1200);
 </script>
 </body>
 </html>
