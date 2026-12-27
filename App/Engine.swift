@@ -22,7 +22,8 @@ struct Screen: Equatable {
 final class Engine {
     let q = DispatchQueue(label: "engine", qos: .userInteractive), steps = DispatchQueue(label: "steps", qos: .userInitiated)
     let follower = Follower(), pose = Pose(), eye = CameraEye()
-    var link: GimbalLink?, settings = Settings() { didSet { if settings != oldValue { onSettings?(settings); apply() } } }
+    var link: GimbalLink?
+    var settings = Settings() { didSet { if settings != oldValue { onSettings?(settings); apply() } } }
     var onScreen: ((Screen) -> Void)?, onSettings: ((Settings) -> Void)?, record: ((Bool) -> Void)?
     private(set) var screen = Screen()
     private(set) var log: [String] = []
