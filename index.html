@@ -56,7 +56,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
   <section id="panel" class="sheet" hidden aria-label="Settings">
     <label>Following strength <input type="range" id="gain" min="0.6" max="2.4" step="0.1" value="1.5"></label>
     <label>Follow up and down too <input type="checkbox" id="useTilt" checked></label>
-    <label>Quality <select id="quality"><option value="1920x1080x30">1080p, 30 fps</option><option value="1920x1080x60">1080p, 60 fps</option><option value="3840x2160x30">4K, 30 fps</option></select></label>
+    <label>Quality <select id="quality"><option value="1920x1080x30">1080p, 30 fps</option><option value="1920x1080x60">1080p, 60 fps</option><option value="3840x2160x30">4K, 30 fps</option><option value="3840x2160x60">4K, 60 fps (if available)</option></select></label>
     <label>Lens <select id="cams"><option value="">Main camera (automatic)</option></select></label>
     <label>Reverse left/right <input type="checkbox" id="revPan"></label>
     <label>Reverse up/down <input type="checkbox" id="revTilt"></label>
@@ -82,7 +82,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
 </main>
 
 <script type="module">
-const VERSION = '2';
+const VERSION = '2.1';
 const UUID = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
 /* ---------- 1. Gimbal packets ---------- */
 const MAX_SPEED = 110;                       // degrees per second; the gimbal itself is rated for 120
@@ -182,7 +182,7 @@ export class Follower {
       const other = this.others.find(o => o.n > 3 && t - o.beside < 2 && Math.hypot((x - o.x) * W, (y - o.y) * H) < 0.6 * Math.max(o.size, s) && Math.min(s, o.size) / Math.max(s, o.size) > 0.5);
       b.hist = this.colours(src, b, W, H); const col = Math.max(colourSim(T.hist, b.hist), 0.95 * colourSim(T.first, b.hist)) / T.usual;   // 1 = as similar as usual
       if (other && (lost > 0 || dist > 0.5 * T.size) && colourSim(other.hist, b.hist) > 0.95 * Math.max(colourSim(T.hist, b.hist), colourSim(T.first, b.hist))) continue;
-      const jump = dist > 0.4 * T.size || size < 0.65, need = lost > 0.15 || jump ? (company ? 0.72 : Math.max(0.35, 0.55 - 0.15 * lost)) : 0.45;
+      const jump = dist > 0.4 * T.size || size < 0.65, need = lost > LOST ? 0.82 : lost > 0.15 || jump ? (company ? 0.72 : 0.55) : 0.45;
       if (col < need || (lost > LOST && b.score < 0.25)) continue;
       const wCol = boxes.length > 1 ? 0.55 : Math.min(0.6, 0.3 + 0.3 * lost);  // the longer the rider was gone, the more the clothing has to agree
       const score = wCol * Math.min(1, col) + (1 - wCol) * (0.55 * (1 - dist / reach) + 0.25 * size + 0.2 * Math.min(1, b.score / 0.5));
@@ -431,7 +431,7 @@ async function startCamera() {
     if (!looping) { looping = true; next(); }
     say(!writeChar ? 'Ready. Connect the gimbal, or tap a person to try it on screen.' : saved.checked ? 'Tap a person to follow them, or drag to aim.' : 'Now tap Check directions once.');
   } catch (e) { stream?.getTracks().forEach(t => t.stop()); stream = null; say(`Couldn't start (${why(e)}). Tap Start camera to try again.`); }
-  opening = false; $('camera').disabled = false; buttons();
+  opening = false; shown = null; camFps = 0; $('camera').disabled = false; buttons();
 }
 let lamp;
 async function awake() {
@@ -491,9 +491,15 @@ function detect(src) {
 
 /* Main loop */
 let seenTime = -1, lastRun = 0, freeAt = 0, slowSaid = false, errors = 0, swapping = false;
-let round = 0;
-const next = () => { const me = ++round, go = () => { if (me === round) tick(); }; if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(go); else requestAnimationFrame(go); };
+let round = 0, camFps = 0, shown = null;
+const next = () => { const me = ++round, go = (now, meta) => { if (me !== round) return; count(meta); tick(); }; if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(go); else requestAnimationFrame(go); };
 setInterval(() => { if (looping && stream && !checking && !swapping && performance.now() - Math.max(lastRun, freeAt) > 1500 && !document.hidden) { note('loop restarted'); next(); } }, 1500);
+function count(meta) {
+  if (!meta?.presentedFrames) return; const t = performance.now();
+  if (!shown || meta.presentedFrames < shown.n || t - shown.t > 5000) shown = { n: meta.presentedFrames, t };
+  else if (t - shown.t > 1000) { camFps = (meta.presentedFrames - shown.n) * 1000 / (t - shown.t); shown = { n: meta.presentedFrames, t }; }
+}
+const quality = () => { const w = video.videoWidth, h = video.videoHeight, short = Math.min(w, h); return w ? `${short >= 2160 ? '4K' : short + 'p'}${camFps ? ` ${camFps.toFixed(0)} fps` : ''}` : ''; };
 function tick() {
   next();
   const W = video.videoWidth, H = video.videoHeight, now = performance.now(), active = follower.target || follower.want;
@@ -546,7 +552,7 @@ function draw(W, H) {
   else if (q) { g.strokeStyle = '#ffb12b'; g.lineWidth = 3; g.beginPath(); g.arc(X(q.x), Y(q.y), 26, 0, 7); g.stroke(); }
   else if (!hold) follower.seen.forEach(b => rect(b, 'rgb(255 255 255/.8)', 2));
   if (finger?.aim) { g.strokeStyle = '#ffb12b'; g.lineWidth = 4; g.beginPath(); g.arc(finger.x, finger.y, 14, 0, 7); g.moveTo(finger.x, finger.y); g.lineTo(finger.nx, finger.ny); g.stroke(); }
-  $('stats').textContent = [T && `${fps.toFixed(0)} checks/s`, battery !== null && `gimbal ${battery}%`, recorder?.state === 'recording' && `recording ${clock((performance.now() - recStart) / 1000)}`].filter(Boolean).join(' · ');
+  $('stats').textContent = [quality(), T && `${fps.toFixed(0)} checks/s`, battery !== null && `gimbal ${battery}%`, recorder?.state === 'recording' && `recording ${clock((performance.now() - recStart) / 1000)}`].filter(Boolean).join(' · ');
 }
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
@@ -555,9 +561,13 @@ let recorder, clips = [], recStart = 0;
 $('record').onclick = () => {
   if (recorder?.state === 'recording') return recorder.stop();
   const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)), s = stream.getVideoTracks()[0].getSettings?.() || {};
-  const rate = (s.height * s.width > 3e6 ? 45e6 : 16e6) * ((s.frameRate || 30) > 40 ? 1.6 : 1), chunks = []; let r;
+  const rate = (video.videoHeight * video.videoWidth > 3e6 ? 40e6 : 16e6) * (Math.max(camFps, s.frameRate || 30) > 40 ? 1.5 : 1), chunks = []; let r;
   try { r = recorder = new MediaRecorder(stream, { ...(type && { mimeType: type }), videoBitsPerSecond: rate, audioBitsPerSecond: 128e3 }); } catch (e) { return say(`Can't record here (${why(e)}).`); }
-  r.ondataavailable = e => e.data.size && chunks.push(e.data);
+  let size = 0, warned = false;
+  r.ondataavailable = e => {
+    if (!e.data.size) return; chunks.push(e.data); size += e.data.size;
+    if (!warned && size > 5e8) { warned = true; say('This clip is getting big. Stop and save it soon.'); }
+  };
   r.onerror = e => note('recording: ' + why(e.error));
   r.onstop = () => {
     const mime = (r.mimeType || type || 'video/mp4').split(';')[0], ext = mime.includes('webm') ? 'webm' : 'mp4', sec = (performance.now() - recStart) / 1000;
@@ -587,7 +597,7 @@ $('leave').onclick = () => { $('panel').hidden = true; $('connect').onclick(); }
 $('settings').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('settings').setAttribute('aria-expanded', String(!p.hidden)); };
 $('report').onclick = async () => {
   const s = stream?.getVideoTracks()[0]?.getSettings?.() || {};
-  const text = [`Rider Tracker ${VERSION}`, navigator.userAgent, `camera ${s.width}x${s.height}@${s.frameRate} lens ${follower.hfov}`, `detection ${delegate}, ${fps.toFixed(1)} checks/s, slowest ${(slowest * 1000).toFixed(0)} ms, ${frames} checks`,
+  const text = [`Rider Tracker ${VERSION}`, navigator.userAgent, `camera ${s.width}x${s.height}@${s.frameRate} lens ${follower.hfov}, really ${video.videoWidth}x${video.videoHeight} ${camFps.toFixed(1)} fps, asked ${$('quality').value}`, `detection ${delegate}, ${fps.toFixed(1)} checks/s, slowest ${(slowest * 1000).toFixed(0)} ms, ${frames} checks`,
     `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)}`, ...log].join('\n');
   $('reportText').value = text; $('reportText').hidden = false;
   try { await navigator.clipboard.writeText(text); say('Report copied. Paste it to Claude.'); } catch { $('reportText').select(); say('Select the report text and copy it.'); }
