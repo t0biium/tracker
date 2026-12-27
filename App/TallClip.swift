@@ -9,9 +9,11 @@ enum TallClip {
         let good = path.compactMap { p in p.1.map { (p.0, $0) } }.sorted { $0.0 < $1.0 }, R = 30.0, n = max(2, Int((length * R).rounded(.up)) + 1); guard !good.isEmpty else { return { _ in 0.5 } }
         var raw = [Double](repeating: 0, count: n), k = 0
         for i in 0..<n { let t = Double(i) / R; while k + 1 < good.count && good[k + 1].0 <= t { k += 1 }; let a = good[k]; if t <= a.0 || k + 1 >= good.count { raw[i] = a.1 } else { let b = good[k + 1]; raw[i] = a.1 + (b.1 - a.1) * (t - a.0) / (b.0 - a.0) } }
-        let S = calm * R, r = Int((3 * S).rounded(.up)), w = (0...(2 * r)).map { exp(-0.5 * pow(Double($0 - r) / S, 2)) }, sum = w.reduce(0, +)
-        let out = (0..<n).map { i in (-r...r).reduce(0.0) { $0 + w[$1 + r] * raw[min(n - 1, max(0, i + $1))] } / sum }
-        return { t in let p = min(Double(n) - 1.001, max(0, t * R)), i = Int(p); return out[i] + (out[i + 1] - out[i]) * (p - Double(i)) }
+        let S: Double = calm * R, r = Int((3 * S).rounded(.up)); var w: [Double] = [], sum = 0.0
+        for i in 0...(2 * r) { let d = Double(i - r) / S, v = exp(-0.5 * d * d); w.append(v); sum += v }
+        var out = [Double](repeating: 0, count: n)
+        for i in 0..<n { var v = 0.0; for j in 0...(2 * r) { v += w[j] * raw[min(n - 1, max(0, i + j - r))] }; out[i] = v / sum }
+        return { t in let p = min(Double(n) - 1.001, max(0, t * R)); let i = Int(p); return out[i] + (out[i + 1] - out[i]) * (p - Double(i)) }
     }
     static func isWide(_ url: URL) async -> Bool {
         let a = AVURLAsset(url: url); guard let v = try? await a.loadTracks(withMediaType: .video).first, let (s, t) = try? await v.load(.naturalSize, .preferredTransform) else { return false }
