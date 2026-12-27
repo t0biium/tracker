@@ -72,6 +72,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
   <section id="panel" class="sheet" hidden aria-label="Settings">
     <label>Record while following <input type="checkbox" id="autoRec"></label>
     <label>Hands-free: follow whoever stays in the middle <input type="checkbox" id="hands"></label>
+    <label>Back to the first tilt after following <input type="checkbox" id="level" checked></label>
     <label>Following strength <input type="range" id="gain" min="0.6" max="2.4" step="0.1" value="1.5"></label>
     <label>Follow up and down too <input type="checkbox" id="useTilt" checked></label>
     <label>Quality <select id="quality"><option value="1920x1080x30">1080p, 30 fps</option><option value="1920x1080x60">1080p, 60 fps</option><option value="3840x2160x30">4K, 30 fps</option><option value="3840x2160x60">4K, 60 fps (if available)</option></select></label>
@@ -80,9 +81,14 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
     <label>Reverse up/down <input type="checkbox" id="revTilt"></label>
     <label>Slower, safer detection <input type="checkbox" id="safe"></label>
     <button id="again" hidden>Check directions again</button>
+    <button id="flat" hidden>Level the camera</button>
     <button id="turn" hidden>Picture sideways? Turn it</button>
-    <button id="learn" hidden>Use the gimbal's record button</button>
-    <button id="forget" hidden>Forget the gimbal's button</button>
+    <button id="setVertical" hidden>Set up vertical position (experimental)</button>
+    <button id="learn" hidden>Set up the gimbal's buttons</button>
+    <label id="keyRecordRow" hidden>Record button <select id="keyRecord"><option value="go">Follow and record on/off</option><option value="big">Follow on/off</option><option value="record">Record on/off</option><option value="vertical">Vertical on/off</option><option value="level">Level the camera</option><option value="none">Nothing</option></select></label>
+    <label id="keyTripleRow" hidden>Power button, 3 quick presses <select id="keyTriple"><option value="none">Nothing</option><option value="go">Follow and record on/off</option><option value="big">Follow on/off</option><option value="record">Record on/off</option><option value="vertical">Vertical on/off</option><option value="level">Level the camera</option></select></label>
+    <label id="keySliderRow" hidden>Zoom slider <select id="keySlider"><option value="person">Next person right / left</option><option value="none">Nothing</option></select></label>
+    <button id="forget" hidden>Forget the gimbal's buttons</button>
     <button id="leave" hidden>Disconnect gimbal</button>
     <button id="report">Copy report for Claude</button>
     <textarea id="reportText" hidden readonly aria-label="Report"></textarea>
@@ -99,6 +105,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
     <button id="check" class="main" hidden>Check directions</button>
     <button id="follow" class="main" hidden>Follow</button>
     <button id="stop" class="main" hidden>Stop following</button>
+    <button id="vertical" aria-pressed="false" hidden>Vertical</button>
     <button id="record" aria-pressed="false" hidden>Record</button>
     <button id="save" hidden>Save clip</button>
     <button id="rescue" hidden>Get back unsaved clip</button>
@@ -106,7 +113,7 @@ textarea{width:100%;height:120px;margin-top:8px;background:#0c1418;color:var(--i
 </main>
 
 <script type="module">
-const VERSION = '3.1';
+const VERSION = '3.3';
 const UUID = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
 /* ---------- 1. Gimbal packets ---------- */
 const MAX_SPEED = 110;                       // degrees per second; the gimbal itself is rated for 120
@@ -114,11 +121,33 @@ export function crc16(bytes, crc = 0xdf0c) { // reflected 0x1021
   for (const b of bytes) { crc ^= b; for (let i = 0; i < 8; i++) crc = crc & 1 ? (crc >> 1) ^ 0x8408 : crc >> 1; }
   return crc;
 }
-export function speedPacket(yawDps, pitchDps, tenths = 3) {
+export function speedPacket(yawDps, pitchDps, tenths = 3, rollDps = 0) {
   const i16 = v => { const n = Math.round(Math.max(-MAX_SPEED, Math.min(MAX_SPEED, v || 0)) * 10) & 0xffff; return [n & 255, n >> 8]; };
-  const body = [0x02, 0x04, 0x01, 0x00, 0x00, 0x04, 0x0c, ...i16(yawDps), 0, 0, ...i16(pitchDps), 0x80, tenths];
+  const body = [0x02, 0x04, 0x01, 0x00, 0x00, 0x04, 0x0c, ...i16(yawDps), ...i16(rollDps), ...i16(pitchDps), 0x80, tenths];
   const c = crc16(body);
   return Uint8Array.from([0x55, 0x15, 0x04, 0xa9, ...body, c & 255, c >> 8]);
+}
+
+// Any other message to the gimbal (command set 0x04)
+const crc8 = b => { let c = 0x77; for (const v of b) { c ^= v; for (let i = 0; i < 8; i++) c = c & 1 ? (c >> 1) ^ 0x8c : c >> 1; } return c; };
+export function gimbalPacket(command, payload) {
+  const n = 13 + payload.length, head = [0x55, n & 255, 0x04 | n >> 8], all = [...head, crc8(head), 0x02, 0x04, 0x01, 0x00, 0x00, 0x04, command, ...payload], c = crc16(all, 0x3692);
+  return Uint8Array.from([...all, c & 255, c >> 8]);
+}
+const le16 = v => { const n = Math.round(v) & 0xffff; return [n & 255, n >> 8]; };
+// Go to an angle, degrees relative to now, taking `seconds`
+export const turnBy = (yaw, roll, pitch, seconds) => gimbalPacket(0x14, [...le16(yaw * 10), ...le16(roll * 10), ...le16(pitch * 10), 0x04, Math.round(seconds * 10)]);
+export const turnPicture = deg => gimbalPacket(0x3a, le16(deg * 10));
+export const setMode = m => gimbalPacket(0x4c, [m, 0]);
+
+// The gimbal's own reports. Meanings come from the public dictionary for DJI gimbals (o-gs/dji-firmware-tools).
+export function readAngles(p) {               // message 04:05, about 10 times a second
+  if (p.length < 12) return null; const a = i => ((p[i] | p[i + 1] << 8) << 16 >> 16) / 10, L = p[10], k = p[11];
+  return { tilt: a(0), roll: a(2), pan: a(4), mode: ['Free', 'FPV', 'Follow', '?'][p[6] >> 6], atLimit: [L & 1 && 'tilt', L & 2 && 'roll', L & 4 && 'pan'].filter(Boolean), stuck: !!(L & 0x40), single: !!(k & 0x80), double: !!(k & 0x20), triple: !!(k & 0x40) };
+}
+export function readStatus(p) {               // message 04:27, about once a second
+  if (p.length < 4) return null;
+  return { locked: p[0] & 7, motorsOff: !!(p[1] & 4), forward: !!(p[2] & 8), portrait: !!(p[2] & 16), upright: !!(p[2] & 4), phoneOut: !!(p[3] & 1), balance: p[3] >> 1 & 3, panLimited: !!(p[3] & 32), tiltLimited: !!(p[3] & 64), asleep: !!(p[4] & 1) };
 }
 
 // What the gimbal sends us: 0x55 | length (10 bits) + version | crc8 | from | to | number (2) | type | set | command | payload | crc16
@@ -148,46 +177,102 @@ export class ButtonFinder {
       else p.forEach((v, i) => { r.moved[i] |= v ^ r.first[i]; });
       return;
     }
-    const r = this.rest.get(kind), k = this.kinds.get(kind) ?? { rises: p.map(() => Array(8).fill(0)), was: p.map(() => 0), groups: 0, t: -9 }; this.kinds.set(kind, k);
+    const r = this.rest.get(kind), k = this.kinds.get(kind) ?? { rises: p.map(() => Array(8).fill(0)), was: p.map(() => 0), vals: p.map(() => 0), groups: 0, t: -9, like: p.slice() }; this.kinds.set(kind, k);
+    k.like = k.like.length === p.length ? k.like.map((v, i) => v === p[i] ? v : null) : [];
     if (t - k.t > 0.25) k.groups++; k.t = t;
     if (r && r.first.length === p.length && k.was.length === p.length) p.forEach((v, i) => {
-      const d = (v ^ r.first[i]) & ~r.moved[i]; for (let b = 0; b < 8; b++) if (d >> b & 1 && !(k.was[i] >> b & 1)) k.rises[i][b]++; k.was[i] = d;
+      const d = (v ^ r.first[i]) & ~r.moved[i]; for (let b = 0; b < 8; b++) if (d >> b & 1 && !(k.was[i] >> b & 1)) k.rises[i][b]++; k.was[i] = d; if (d) k.vals[i] = !k.vals[i] || k.vals[i] === d ? d : -1;
     });
   }
+  next() { const f = new ButtonFinder(); f.rest = this.rest; f.pressing = true; return f; }   // look for another button, same resting state
   result() {
     const found = [];
     for (const [kind, k] of this.kinds) {
-      const r = this.rest.get(kind); if (!r) { if (k.groups === 3) found.push({ kind, busy: 0 }); continue; }
-      const busy = k.rises.flat().filter(n => n > 0).length;        // a message full of changes is movement, not a button
-      k.rises.forEach((bits, i) => bits.forEach((n, b) => { if (n === 3 && !(k.was[i] >> b & 1)) found.push({ kind, at: i, bit: b, rest: r.first[i] >> b & 1, busy }); }));
+      const r = this.rest.get(kind); if (!r) { if (k.groups === 3) found.push({ kind, like: k.like, busy: 0 }); continue; }
+      const busy = k.rises.filter(b => b.some(n => n > 0)).length;     // a message full of changes is movement, not a button
+      k.rises.forEach((bits, i) => bits.forEach((n, b) => { if (n === 3 && !(k.was[i] >> b & 1)) found.push({ kind, at: i, bit: b, rest: r.first[i] >> b & 1, busy, ...(k.vals[i] > 0 && { base: r.first[i], mask: ~r.moved[i] & 255, value: k.vals[i] }) }); }));
     }
-    found.sort((a, b) => a.busy - b.busy); return found[0]?.busy <= 6 ? found[0] : null;
+    found.sort((a, b) => a.busy - b.busy); return found[0]?.busy <= 3 ? found[0] : null;
   }
 }
-export function isPressed(b, kind, p) { return b.kind === kind && (b.at === undefined || (p[b.at] >> b.bit & 1) !== b.rest); }
+export function isPressed(b, kind, p) { return b.kind === kind && (b.at === undefined ? (b.like ?? []).every((v, i) => v === null || v === p[i]) : b.value !== undefined ? ((p[b.at] ^ b.base) & b.mask) === b.value : (p[b.at] >> b.bit & 1) !== b.rest); }
+
+// Which of the gimbal's three commands turns what? answers: {yaw: [right, up, lean], pitch: …, roll: …}, degrees each one caused.
+// want: 0 right, 1 up, 2 lean. Returns the command that does it best and cleanly, or null
+export function whichCommand(answers, want, taken = []) {
+  let best = null, most = 4; for (const k in answers) { const v = answers[k]; if (!v || taken.includes(k)) continue; const own = Math.abs(v[want]), other = Math.max(...v.map((n, i) => i === want ? 0 : Math.abs(n))); if (own > most && own > 1.4 * other) { most = own; best = k; } }
+  return best;
+}
+export const wrap = d => ((d + 180) % 360 + 360) % 360 - 180;
 
 /* ---------- 2. Steering (one per axis) ---------- */
+const PULL = 0.4;                             // seconds to notice that something else is turning the camera
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+// Where the back camera really points, from the phone's motion sensor: az = degrees to the right, el = degrees up.
+export class Pose {
+  constructor() { this.list = []; this.step = 1 / 60; this.pan = this.side(1); this.tilt = this.side(2); }
+  add(alpha, beta, gamma, t) {
+    const k = Math.PI / 180, [sa, ca, sb, cb, sg, cg] = [Math.sin(alpha * k), Math.cos(alpha * k), Math.sin(beta * k), Math.cos(beta * k), Math.sin(gamma * k), Math.cos(gamma * k)];
+    const x = -(ca * sg + sa * sb * cg), y = -(sa * sg - ca * sb * cg), z = -cb * cg, L = this.list, p = L[L.length - 1];
+    this.up = [-cb * sg, sb];                  // where "up" is on the phone's screen (right, top)
+    let az = Math.atan2(x, y) / k; const el = Math.asin(clamp(z, -1, 1)) / k;
+    if (p) {
+      az += Math.round((p[1] - az) / 360) * 360;
+      // readings come at an even pace but arrive in bunches while the page is busy: keep an even clock that never runs ahead of the arrivals
+      const n = Math.min(L.length, 90), old = L[L.length - n]; if (n > 20) this.step = clamp((p[3] - old[3]) / (n - 1), 0.005, 0.1);
+      let e = p[0] + this.step; e += 0.03 * (t - e); if (t - e > 0.3) e = t; L.push([Math.max(p[0] + 1e-4, Math.min(e, t)), az, el, t]);
+    } else L.push([t, az, el, t]);
+    while (L.length > 400) L.shift();
+  }
+  get plane() { return this.up ? Math.hypot(...this.up) : 0; }   // small when the camera points steeply up or down: then `lean` means nothing
+  live(t) { const p = this.list[this.list.length - 1]; return !!p && this.list.length > 20 && t - p[3] < 0.35 && Math.abs(p[2]) < 65; }
+  // how far the phone is turned in its own plane, degrees counterclockwise from upright, as you look at the screen
+  get lean() { return this.up ? Math.atan2(this.up[0], this.up[1]) * 180 / Math.PI : 0; }
+  get el() { return this.list[this.list.length - 1]?.[2] ?? 0; }
+  side(k) {
+    const L = this.list; return {
+      at(t) {
+        let i = L.length - 1; if (i < 0) return 0; if (t >= L[i][0]) return L[i][k] + Math.min(0.08, t - L[i][0]) * this.rate;
+        while (i > 0 && L[i - 1][0] > t) i--; if (!i) return L[0][k]; const p = L[i - 1], q = L[i]; return p[k] + (q[k] - p[k]) * (t - p[0]) / Math.max(1e-4, q[0] - p[0]);
+      },
+      get rate() { const q = L[L.length - 1]; if (!q) return 0; let i = L.length - 1; while (i > 0 && q[0] - L[i][0] < 0.08) i--; return clamp((q[k] - L[i][k]) / Math.max(0.02, q[0] - L[i][0]), -300, 300); }
+    };
+  }
+}
+// How late is the picture compared with the motion sensor, and how do picture degrees compare with real ones?
+// list: [seconds, degrees the picture moved]; at(t): real degrees turned. Returns {see, size, miss}
+export function fitPicture(list, at) {
+  let best = null;
+  for (let see = 0; see <= 0.3; see += 0.005) { let ab = 0, aa = 0, bb = 0; for (const [t, d] of list) { const m = at(t - see); ab += m * d; aa += m * m; bb += d * d; } if (aa < 1) continue; const size = ab / aa, miss = Math.sqrt(Math.max(0, bb - size * ab) / list.length); if (!best || miss < best.miss) best = { see, size, miss }; }
+  return best;
+}
+
 export class Axis {
   // Works out which way the rider really is (where they are in the picture + where the camera was pointing at that moment),
   // predicts where they will be once a command takes effect, and turns there. Calm for slow movement, quick for fast.
-  constructor() { this.delay = 0.25; this.motor = 0.09; this.scale = 1; this.live = true; this.reset(); }
+  constructor() { this.delay = 0.25; this.motor = 0.09; this.scale = 1; this.live = true; this.real = null; this.see = null; this.reset(); }
   // delay: seconds from the world to the motor (camera + detection + Bluetooth), motor: seconds it needs to follow a new speed,
   // scale: how fast the picture really turns compared with what we asked. Check directions measures all three. live: is the gimbal listening?
-  reset() { this.x = null; this.v = this.a = this.cmd = this.cam = this.turn = 0; this.now = null; this.sent = []; this.path = []; }
+  // real: the camera's true direction from the phone's motion sensor, {at(t), rate}, or null; see: seconds from the world to the picture, if measured
+  reset() { this.x = null; this.pull = 0; this.usedReal = !!this.real; this.v = this.a = this.cmd = this.cam = this.turn = 0; this.now = null; this.sent = []; this.path = []; }
   commandAt(t) { for (let i = this.sent.length - 1; i >= 0; i--) if (this.sent[i][0] <= t) return this.sent[i][1]; return 0; }
+  get seeing() { return this.see ?? this.delay * 0.35; }
   camAt(t) {
+    if (this.real) return this.real.at(t);
     const p = this.path; if (!p.length || t <= p[0][0]) return p[0]?.[1] ?? 0;
     for (let i = p.length - 1; i > 0; i--) if (p[i - 1][0] <= t) { const [a, b] = p[i - 1], [c, d] = p[i]; return b + (d - b) * Math.min(1, (t - a) / Math.max(1e-6, c - a)); }
     return p[0][1];
   }
   moveModel(t, act) {                        // a simple model of the gimbal: commands act after a while, the motor follows softly
     if (this.now === null) { this.now = t; this.path = [[t, 0]]; return; }
+    const from = this.now;
     while (this.now < t - 1e-6) {
       const h = Math.min(0.01, t - this.now); this.now += h;
       this.turn += (this.commandAt(this.now - act) * this.scale - this.turn) * Math.min(1, h / this.motor); this.cam += this.turn * h; this.path.push([this.now, this.cam]);
     }
     while (this.path.length > 2 && this.path[1][0] < t - 1) this.path.shift();
+    // what else is turning the camera: the handle, the walk, the gimbal following its handle
+    if (this.real) this.pull += (clamp(this.real.rate - this.turn, -60, 60) - this.pull) * (1 - Math.exp(-(t - from) / PULL)); else this.pull = 0;
   }
   push(t, target, dt) {
     const step = 420 * dt; target /= this.scale; this.cmd = clamp(this.cmd + clamp(target - this.cmd, -step, step), -MAX_SPEED, MAX_SPEED);
@@ -195,7 +280,8 @@ export class Axis {
   }
   // err: degrees from the middle of the frame; t, dt: seconds
   update(err, t, dt, gain) {
-    const see = this.delay * 0.35, act = this.delay - see; this.moveModel(t, act);
+    if (this.usedReal !== !!this.real) { this.usedReal = !!this.real; this.x = null; }
+    const see = this.seeing, act = Math.max(0.03, this.delay - see); this.moveModel(t, act);
     const seen = err + this.camAt(t - see);
     if (this.x === null) { this.x = seen; this.v = this.a = 0; }
     else {
@@ -205,17 +291,17 @@ export class Axis {
       this.v = clamp(this.v + this.a * dt + 1.5 * p * p * (1 + q) * off / dt, -140, 140);
       this.a = clamp((this.a + p * p * p * off / (dt * dt)) * 0.93 ** (dt * 15), -260, 260);
     }
-    const settle = this.motor * 0.7, ahead = this.delay + settle; let cam = this.cam, turn = this.turn;
-    for (let s = 0; s < act + settle; s += 0.01) { turn += (this.commandAt(t + s - act) * this.scale - turn) * Math.min(1, 0.01 / this.motor); cam += turn * 0.01; }
+    const settle = this.motor * 0.7, ahead = this.delay + settle; let cam = this.real ? this.real.at(t) : this.cam, turn = this.real ? this.real.rate : this.turn;
+    for (let s = 0; s < act + settle; s += 0.01) { turn += (this.commandAt(t + s - act) * this.scale + this.pull - turn) * Math.min(1, 0.01 / this.motor); cam += turn * 0.01; }
     const left = this.x + this.v * ahead + this.a * ahead * ahead / 4 - cam, dz = Math.sign(left) * Math.max(0, Math.abs(left) - 0.8);
-    return this.push(t, 0.9 * gain * dz + this.v + this.a * ahead / 2, dt);
+    return this.push(t, 0.9 * gain * dz + this.v + this.a * ahead / 2 - this.pull, dt);
   }
   expect(t, dt) {                            // where the rider should show up in the picture now, degrees from the middle
-    if (this.x === null) return NaN; const see = this.delay * 0.35; this.moveModel(t, this.delay - see); return this.x + this.v * dt - this.camAt(t - see);
+    if (this.x === null) return NaN; const see = this.seeing; this.moveModel(t, Math.max(0.03, this.delay - see)); return this.x + this.v * dt - this.camAt(t - see);
   }
   coast(t, dt) {                             // rider not visible for a moment: keep turning the way they were going
-    this.moveModel(t, this.delay * 0.65); this.v *= Math.exp(-dt / 0.6); this.a = 0; if (this.x !== null) this.x += this.v * dt;
-    return this.push(t, this.v, dt);
+    this.moveModel(t, Math.max(0.03, this.delay - this.seeing)); this.v *= Math.exp(-dt / 0.6); this.a = 0; if (this.x !== null) this.x += this.v * dt;
+    return this.push(t, this.v - this.pull, dt);
   }
 }
 
@@ -258,13 +344,14 @@ export function drawUpright(g, src, q, W, H, x, y, w, h, dw, dh) {
 
 export class Follower {
   constructor({ detect, hfov = 65 }) {
-    this.detect = detect; this.hfov = hfov; this.gain = 1.5; this.useTilt = true; this.steering = true; this.quarter = 0;
+    this.detect = detect; this.hfov = hfov; this.gain = 1.5; this.useTilt = true; this.steering = true; this.quarter = 0; this.pose = null; this.gyro = null;
     this.setLook(false);
     this.pan = new Axis(); this.tilt = new Axis(); this.out = { yaw: 0, pitch: 0 };
     this.target = null; this.want = null; this.seen = []; this.others = []; this.last = null; this.turn = 0;
   }
   // pan/tilt: {lag, motor, scale} as measured by Check directions; work: seconds per look
-  tune(pan, tilt, work) { for (const [ax, m] of [[this.pan, pan], [this.tilt, tilt]]) { ax.delay = clamp((m?.lag ?? 0.17) + work, 0.12, 0.75); ax.motor = m?.motor ?? 0.09; ax.scale = m?.scale ?? 1; } }
+  // gyro: {see} once Check directions has confirmed that the motion sensor and the gimbal agree
+  tune(pan, tilt, work, gyro) { this.gyro = gyro ?? null; this.pan.see = this.tilt.see = gyro?.see ?? null; for (const [ax, m] of [[this.pan, pan], [this.tilt, tilt]]) { ax.delay = clamp((m?.lag ?? 0.17) + work, 0.12, 0.75); ax.motor = m?.motor ?? 0.09; ax.scale = m?.scale ?? 1; } }
   set delay(v) { this.pan.delay = this.tilt.delay = v; }
   stop() { this.target = this.want = null; this.pan.reset(); this.tilt.reset(); this.out = { yaw: 0, pitch: 0 }; }
   select(x, y) { this.stop(); this.want = { x, y, tries: 0 }; }
@@ -272,6 +359,13 @@ export class Follower {
   middle(within = 1) {
     let best = null, bd = within;
     for (const b of this.seen) { const [x, y] = mid(b), d = Math.max(Math.abs(x - 0.5), Math.abs(y - 0.5) * 0.8) - 0.15 * Math.min(1, b.score) - 0.2 * Math.max(b.w, b.h); if (d < bd) { bd = d; best = b; } }
+    return best;
+  }
+  // The next person to the right (dir 1) or left (-1) of the one being followed. Looks at the whole picture, then at each half enlarged.
+  neighbour(src, W, H, dir) {
+    const T = this.target; if (!T) return null; const wide = W >= H, short = Math.min(W, H), all = [], me = { x: T.x - T.w / 2, y: T.y - T.h / 2, w: T.w, h: T.h };
+    for (const far of [null, 0, 1]) for (const b of this.scan(src, W, H, far === null ? undefined : { cx: wide ? far * W : W / 2, cy: wide ? H / 2 : far * H, side: short })) if (b.score >= 0.35 && overlap(b, me) < 0.3 && !all.some(o => overlap(o, b) > 0.4)) all.push(b);
+    let best = null, bd = Infinity; for (const b of all) { const [x, y] = mid(b), dx = (x - T.x) * W * dir, d = dx + 0.4 * Math.abs(y - T.y) * H; if (dx > 0.25 * T.w * W && d < bd) { bd = d; best = b; } }
     return best;
   }
   // Without a motion sensor: which way up do people look clearest? Returns the best score for each quarter turn.
@@ -320,10 +414,12 @@ export class Follower {
       const size = Math.min(s, T.size) / Math.max(s, T.size); if (size < (lost < 0.4 ? 0.5 : 0.35)) continue;
       // someone already known to be another person?
       const other = this.others.find(o => o.n > 3 && t - o.beside < 2 && Math.hypot((x - o.x) * W, (y - o.y) * H) < 0.6 * Math.max(o.size, s) && Math.min(s, o.size) / Math.max(s, o.size) > 0.5);
-      b.hist = this.colours(b); const col = Math.max(colourSim(T.hist, b.hist), 0.95 * colourSim(T.first, b.hist)) / T.usual;   // 1 = as similar as usual
+      b.hist = this.colours(b); const col = Math.max(colourSim(T.hist, b.hist), 0.95 * colourSim(T.first, b.hist), lost < 1 ? 0.92 * colourSim(T.now, b.hist) : 0) / T.usual;   // 1 = as similar as usual
+      // same place, same size, clearly a person, nobody else near, and hardly different from a moment ago: the light changed, not the person
+      const same = lost < 0.25 && dist < 0.25 * T.size && size > 0.8 && b.score > 0.45 && t - T.crossed > 1 && colourSim(T.now, b.hist) > 0.55;
       if (other && (lost > 0 || dist > 0.5 * T.size) && colourSim(other.hist, b.hist) > 0.95 * Math.max(colourSim(T.hist, b.hist), colourSim(T.first, b.hist))) continue;
       const jump = dist > 0.4 * T.size || size < 0.65, need = lost > LOST ? 0.82 : lost > 0.15 || jump ? (company ? 0.72 : 0.55) : 0.45;
-      if (col < need || (lost > LOST && b.score < 0.25)) continue;
+      if ((col < need && !same) || (lost > LOST && b.score < 0.25)) continue;
       const wCol = boxes.length > 1 ? 0.55 : Math.min(0.6, 0.3 + 0.3 * lost);  // the longer the rider was gone, the more the clothing has to agree
       const score = wCol * Math.min(1, col) + (1 - wCol) * (0.55 * (1 - dist / reach) + 0.25 * size + 0.2 * Math.min(1, b.score / 0.5));
       if (score > bestScore) { bestScore = score; best = b; far = false; }
@@ -363,7 +459,7 @@ export class Follower {
   }
   lock(b, src, W, H) {
     const [x, y] = mid(b);
-    this.target = { x, y, w: b.w, h: b.h, size: Math.max(b.w * W, b.h * H), vx: 0, vy: 0, hist: this.colours(b), usual: 0.85, lostFor: 0, company: -9, crossed: -9, votes: 0, miss: [0.1, 0.2] }; this.target.first = this.target.hist; this.maybe = null; this.others = [];
+    this.target = { x, y, w: b.w, h: b.h, size: Math.max(b.w * W, b.h * H), vx: 0, vy: 0, hist: this.colours(b), usual: 0.85, lostFor: 0, company: -9, crossed: -9, votes: 0, miss: [0.1, 0.2] }; this.target.first = this.target.now = this.target.hist; this.maybe = null; this.others = [];
   }
 
   // Call once per camera frame; t in seconds. Returns what happened: '', 'locked', 'nobody', 'lost', 'found', 'gone'
@@ -378,8 +474,9 @@ export class Follower {
       return '';
     }
     const T = this.target; let event = ''; this.pan.live = this.tilt.live = this.steering;
+    const real = this.gyro && this.pose?.live(t) ? this.pose : null, lean = real ? Math.cos(real.el * Math.PI / 180) : 1; this.pan.real = real && real.pan; this.tilt.real = real && real.tilt;   // looking down, a small turn moves the picture less
     const perPx = this.hfov / Math.max(W, H), guess = [T.x + T.vx * dt, T.y + T.vy * dt];  // where in the picture will they be now? Two guesses: from how they moved in the picture, and from their real direction minus the camera's turning. Use the one that has been closer.
-    const g2 = [0.5 + this.pan.expect(t, dt) / perPx / W, 0.5 - this.tilt.expect(t, dt) / perPx / H], known = this.steering && g2[0] === g2[0] && T.miss[1] < T.miss[0];
+    const g2 = [0.5 + this.pan.expect(t, dt) * lean / perPx / W, 0.5 - this.tilt.expect(t, dt) / perPx / H + (T.lift ?? 0)], known = (this.steering || real) && g2[0] === g2[0] && T.miss[1] < T.miss[0];
     [T.x, T.y] = (known ? [g2[0], this.useTilt ? g2[1] : guess[1]] : guess).map(v => clamp(v, 0, 1)); T.guess = [guess, g2];
     let sq = { cx: T.x * W, cy: T.y * H, side: Math.max(T.size * ((t - T.crossed < 3 ? 4.5 : 3.2) + 4 * Math.min(T.lostFor, 1)), short * 0.2) };
     if (T.lostFor > LOST && this.turn % 2) sq = this.turn % 4 === 1 ? null : { ...sq, side: short };
@@ -397,9 +494,11 @@ export class Follower {
       const a = 0.4 * Math.min(1, m.score / 0.35); T.w += (m.w - T.w) * a; T.h += (m.h - T.h) * a; T.size = Math.max(T.w * W, T.h * H);
       const sim = colourSim(T.hist, m.hist); T.usual += (clamp(sim, 0.5, 0.95) - T.usual) * 0.05;
       if (sim > 0.7 * T.usual && !boxes.some(b => b !== m && b.score > Math.max(0.35, m.score * 0.8) && overlap(b, m) > 0.15)) T.hist = T.hist.map((v, i) => v * 0.95 + m.hist[i] * 0.05);
+      const f = 1 - Math.exp(-dt / 0.12); T.now = T.now.map((v, i) => v + (m.hist[i] - v) * f);   // how they looked a moment ago
       if (was > LOST) event = 'found';
-      this.out.yaw = this.pan.update((T.x - 0.5) * W * perPx, t, dt, this.gain);
-      this.out.pitch = this.useTilt ? this.tilt.update((0.5 - T.y) * H * perPx, t, dt, this.gain * 0.7) : 0;
+      this.out.yaw = this.pan.update((T.x - 0.5) * W * perPx / lean, t, dt, this.gain);
+      const mid_ = Math.min(T.y, T.y - T.h / 2 + 0.42); T.lift = T.y - mid_;   // someone close fills the picture: keep the head in it rather than the middle of the body
+      this.out.pitch = this.useTilt ? this.tilt.update((0.5 - mid_) * H * perPx, t, dt, this.gain * 0.7) : 0;
     } else {
       const was = T.lostFor; T.lostFor += dt; T.vx *= 0.8; T.vy *= 0.8;
       if (T.lostFor < COAST) { if (was < LOST && T.lostFor >= LOST) event = 'lost'; this.out.yaw = this.pan.coast(t, dt); this.out.pitch = this.useTilt ? this.tilt.coast(t, dt) : 0; }
@@ -412,7 +511,7 @@ export class Follower {
     const q = this.want, zoom = [1, 0.45, 0.22][q.tries % 3], cx = q.x * W, cy = q.y * H;
     const boxes = this.scan(src, W, H, { cx, cy, side: short * zoom }); let best = null, bs = 0;
     for (const b of boxes) {
-      const pad = 0.03 * short, in_ = cx > b.x * W - pad && cx < (b.x + b.w) * W + pad && cy > b.y * H - pad && cy < (b.y + b.h) * H + pad, [x, y] = mid(b);
+      const pad = (q.tries < 3 ? 0.03 : 0.12) * short, in_ = cx > b.x * W - pad && cx < (b.x + b.w) * W + pad && cy > b.y * H - pad && cy < (b.y + b.h) * H + pad, [x, y] = mid(b);
       const s = b.score - 0.6 * Math.hypot(x * W - cx, y * H - cy) / short;
       if (in_ && b.score >= 0.18 && s > bs) { bs = s; best = b; }
     }
@@ -502,9 +601,9 @@ addEventListener('error', e => note('ERROR ' + why(e.error || e.message)));
 addEventListener('unhandledrejection', e => note('REJECTED ' + why(e.reason)));
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('osmo') || '{}'); } catch { return {}; } })();
-if (!('pan' in saved)) saved.checked = false;   // older versions didn't measure how the gimbal answers
+if (!('gyro' in saved)) saved.checked = false;   // older versions didn't compare the gimbal with the motion sensor
 const store = (k, v) => { saved[k] = v; try { localStorage.setItem('osmo', JSON.stringify(saved)); } catch {} };
-for (const id of ['revPan', 'revTilt', 'useTilt', 'gain', 'quality', 'safe', 'autoRec', 'hands']) {
+for (const id of ['revPan', 'revTilt', 'useTilt', 'gain', 'quality', 'safe', 'autoRec', 'hands', 'level', 'keyRecord', 'keyTriple', 'keySlider']) {
   const el = $(id), key = el.type === 'checkbox' ? 'checked' : 'value';
   if (id in saved) el[key] = saved[id];
   el.addEventListener('change', () => { store(id, el[key]); apply(); if (id === 'quality' && stream) startCamera(); if (id === 'safe') restartDetector(); if (id === 'hands') { armed = el.checked; waitText(); } });
@@ -516,8 +615,17 @@ let device, writeChar, battery = null, busy = false, sent = 0, failed = 0, movin
 const follower = new Follower({ detect });
 function apply() { follower.gain = +$('gain').value; follower.useTilt = $('useTilt').checked; tuneDelay(); }
 // From the world to the motor: camera and Bluetooth (measured by Check directions) plus our own thinking time
-function tuneDelay() { follower.tune(saved.pan, saved.tilt, Math.min(work || 60, 200) / 1000); }
+function tuneDelay() { follower.tune(saved.pan, saved.tilt, Math.min(work || 60, 200) / 1000, saved.gyro); }
 apply();
+
+/* The gimbal answers differently when the phone is held vertically, so each position keeps its own directions */
+const CAL = ['pan', 'tilt', 'gyro', 'revPan', 'revTilt', 'axes', 'checked'];
+let place = 'normal';
+function goPlace(name) {
+  if (name === place) return; const all = saved.places ?? {}; all[place] = Object.fromEntries(CAL.map(k => [k, saved[k]])); place = name; store('places', all);
+  const c = all[name] ?? {}; for (const k of CAL) store(k, c[k] ?? (k === 'checked' || k.startsWith('rev') ? false : null)); $('revPan').checked = !!saved.revPan; $('revTilt').checked = !!saved.revTilt; apply(); buttons();
+}
+setTimeout(() => { if (saved.vertical_on) { place = 'vertical'; goPlace('normal'); store('vertical_on', false); } }, 0);   // the page was closed while vertical
 
 /* Bluetooth */
 $('connect').onclick = async () => {
@@ -548,35 +656,59 @@ async function join() {
   writeChar = write; failed = 0; buttons();
   say(saved.checked ? stream ? 'Gimbal connected. ' + ready() : 'Gimbal connected. Now start the camera.' : stream ? 'Gimbal connected. Tap Check directions once.' : 'Gimbal connected. Now start the camera.');
 }
-/* What the gimbal tells us. Only the battery message is known for sure, so the report lists all kinds. */
-const kinds = new Map(); let finder = null, pressed = false, lastPress = -1e9;
+/* What the gimbal tells us */
+const kinds = new Map(); let finder = null, ang = null, stat = null, angAt = -1e9, told = '', toldN = 0, warned = -1e9; const down = {}, lastPress = {};
+const fresh = () => performance.now() - angAt < 1500;
+function press(key, t) { if (t - (lastPress[key] ?? -1e9) < 700) return; lastPress[key] = t; note(`gimbal button: ${key}`); if (key === 'up' || key === 'down') { touched = t; if ($('keySlider').value === 'person') nextPerson(key === 'up' ? 1 : -1); } else act($(key === 'triple' ? 'keyTriple' : 'keyRecord').value); }
+function act(what) { touched = performance.now(); if (what === 'go') go(); else if (what === 'big') bigButton(); else if (what === 'record') $('record').onclick(); else if (what === 'level') $('flat').onclick(); else if (what === 'vertical') $('vertical').onclick(); }
+function warn(t, text) { if (t - warned > 6000) { warned = t; note(text); say(text); } }
 function heard(kind, p) {
   const t = performance.now(), k = kinds.get(kind) ?? { n: 0, from: t, moved: p.map(() => 0), first: p }; kinds.set(kind, k);
   k.n++; k.last = p; k.t = t; if (p.length === k.first.length) p.forEach((v, i) => { k.moved[i] |= v ^ k.first[i]; });
   if (kind === '05:06' && p[0] <= 100) battery = p[0];
+  if (kind === '04:05') {
+    const was = ang, n = readAngles(p); if (n) {
+      ang = n; angAt = t; const s = [n.mode, n.atLimit.join('+') && `limit ${n.atLimit.join('+')}`, n.stuck && 'stuck', n.single && 'single press', n.double && 'double press', n.triple && 'triple press'].filter(Boolean).join(', ');
+      if (s !== told && toldN < 60) { toldN++; told = s; note('gimbal: ' + s); }
+      if (n.triple && !was?.triple && !finder) press('triple', t);
+      if (n.stuck) warn(t, 'The gimbal says it is stuck. Switch it off and check the balance.');
+      else if (n.atLimit.includes('pan') && follower.target && !stance) warn(t, "The gimbal can't turn any further. Turn the handle towards them.");
+    }
+  }
+  if (kind === '04:27') { const was = JSON.stringify(stat); stat = readStatus(p); if (stat && JSON.stringify(stat) !== was && toldN < 60) { toldN++; note('status: ' + (Object.entries(stat).filter(([, v]) => v).map(([k, v]) => v === true ? k : `${k} ${v}`).join(', ') || 'nothing set') + ' ' + hex(p)); } if (stat?.motorsOff) warn(t, 'The gimbal reports that it switched its motors off to protect them. Check the balance.'); }
   if (finder) return finder.add(kind, p, t / 1000);
-  const b = saved.button; if (!b || b.kind !== kind) return;
-  const now = isPressed(b, kind, p); if (now && (!pressed || b.at === undefined) && t - lastPress > 600) { lastPress = t; note('gimbal button'); bigButton(); } pressed = now;
+  if (kind === '02:7c' && !saved.keys?.record && p[0] >= 1 && p[0] <= 3) press('record', t);   // DJI's usual shutter message
+  for (const key in saved.keys ?? {}) { const b = saved.keys[key]; if (b?.kind !== kind) continue; const now = isPressed(b, kind, p); if (now && (!down[key] || b.at === undefined)) press(key, t); down[key] = now; }
 }
 $('learn').onclick = async () => {
-  if (!writeChar || finder) return; $('panel').hidden = true; stopAll(); store('button', null); buttons(); finder = new ButtonFinder(); const was = writeChar;
-  say("Hold still. Don't touch any gimbal button…"); await wait(3500); finder.pressing = true;
-  say("Now press the gimbal's record button 3 times, about one second apart."); await wait(8000);
-  const f = finder; finder = null; if (was !== writeChar) return say('The connection dropped. Try again.');
-  const b = f.result(); note('button: ' + JSON.stringify(b)); if (b) { store('button', b); pressed = false; lastPress = performance.now(); }
-  say(b ? "Got it. The gimbal's button now starts and stops following." : f.rest.size + f.kinds.size ? "The gimbal didn't report that button in a way this page understands. Copy the report for Claude, it helps to add it." : "The gimbal doesn't send any messages, so its button can't be used here."); buttons();
+  if (!writeChar || finder) return; $('panel').hidden = true; stopAll(); store('keys', null); buttons(); finder = new ButtonFinder(); const was = writeChar, keys = {}, got = [];
+  say("Hold still. Don't touch any gimbal button…"); await wait(3500);
+  for (const [key, text] of [['record', 'Press the RECORD button'], ['up', 'Push the zoom slider UP'], ['down', 'Push the zoom slider DOWN']]) {
+    finder = finder.next(); say(`${text} 3 times, about one second apart.`); await wait(7500); const b = finder.result(); note(`${key}: ${JSON.stringify(b)}`);
+    if (b && !Object.values(keys).some(o => JSON.stringify(o) === JSON.stringify(b))) { keys[key] = b; got.push({ record: 'record button', up: 'slider up', down: 'slider down' }[key]); }
+    say('Good. Let go…'); await wait(1200);
+  }
+  const any = finder.rest.size; finder = null; if (was !== writeChar) return say('The connection dropped. Try again.');
+  store('keys', keys); for (const k in keys) lastPress[k] = performance.now();
+  say(got.length ? `Got it: ${got.join(', ')}. Choose what they do in Settings.` : any ? "The gimbal didn't report those buttons in a way this page understands. Copy the report for Claude." : "The gimbal doesn't send any messages, so its buttons can't be used here."); buttons();
 };
-$('forget').onclick = () => { store('button', null); say('Button forgotten.'); buttons(); };
+$('forget').onclick = () => { store('keys', null); say('Buttons forgotten.'); buttons(); };
 async function gone() {                      // lost the connection: try to get it back by ourselves
   const wanted = leaving, had = !!writeChar; leaving = false; writeChar = null; buttons(); if (wanted) return say('Gimbal disconnected.'); if (!had) return;
   const was = follower.target; say('Gimbal connection lost. Reconnecting…');
   try { await join(); if (was && follower.target) say('Reconnected. Still following.'); } catch { say('Gimbal connection lost. Tap Connect gimbal.'); buttons(); }
 }
-async function send(yaw, pitch) {
+// cmd: {yaw, pitch} = turn the camera right / up, or {raw: true, yaw, pitch, roll} = the gimbal's own three commands
+function translate(cmd) {
+  const o = { yaw: 0, pitch: 0, roll: 0 }; if (cmd.raw) for (const k in o) o[k] = cmd[k] || 0;
+  else { o[saved.axes?.pan ?? 'yaw'] += $('revPan').checked ? -cmd.yaw : cmd.yaw; o[saved.axes?.tilt ?? 'pitch'] += $('revTilt').checked ? -cmd.pitch : cmd.pitch; }
+  if (stance) o[stance.by] += stance.way * stanceRate(performance.now()); return o;
+}
+async function send(cmd, packet) {
   const to = writeChar; if (!to || busy) return false;
   busy = true;
   try {
-    const m = speedPacket($('revPan').checked ? -yaw : yaw, $('revTilt').checked ? -pitch : pitch);
+    const o = packet ? null : translate(cmd), m = packet ?? speedPacket(o.yaw, o.pitch, 3, o.roll);
     for (let i = 0; i < m.length; i += 20) {
       const part = m.slice(i, i + 20);
       if (to.writeValueWithoutResponse) await to.writeValueWithoutResponse(part); else await to.writeValue(part);
@@ -593,9 +725,11 @@ async function pump(fresh) {
   const t = performance.now(); if (!fresh && t - lastSend < (hold ? 45 : 90)) return;
   let cmd = null;
   if (hold) cmd = hold;
+  else if (levelling && !follower.target) cmd = levelStep(t);
   else if (follower.target) cmd = performance.now() - lastDetect > 500 ? { yaw: 0, pitch: 0 } : follower.out;
-  if (cmd) { moving = true; lastSend = t; await send(cmd.yaw, cmd.pitch); }
-  else if (moving && (!writeChar || await send(0, 0))) moving = false;
+  if (!cmd && stance && writeChar) cmd = { yaw: 0, pitch: 0 };
+  if (cmd) { moving = true; lastSend = t; await send(cmd); }
+  else if (moving && (!writeChar || await send({ yaw: 0, pitch: 0 }))) moving = false;
   if (again) { again = false; pump(true); }
 }
 setInterval(pump, 30);
@@ -619,16 +753,18 @@ export function pictureShift(a, b, cx = 0, cy = 0, R = 6, W = 96, H = 54) {
   return [bx + part(miss(bx - 1, by), miss(bx + 1, by)), by + part(miss(bx, by - 1), miss(bx, by + 1))];
 }
 const angles = () => { const p = kinds.get('04:05')?.last; return p?.length > 5 ? [0, 2, 4].map(i => ((p[i] | p[i + 1] << 8) << 16 >> 16) / 10).join('/') : '?'; };   // what the gimbal itself reports
-async function nudge(yaw, pitch) {           // turn one way and back, and write down how the picture moved, in degrees
-  const HALF = 900, a = glance(), list = [], [W, H] = size(), deg = follower.hfov / Math.max(W, H), kx = deg * W / 96, ky = deg * H / 54, R = Math.ceil(2.5 / Math.min(kx, ky)) + 3, said = [angles()]; let x = 0, y = 0, far = [0, 0]; const from = performance.now(); hold = { yaw, pitch }; pump(true);
+async function nudge(by, speed) {           // turn one way and back, and write down how the picture moved, in degrees
+  const HALF = 900, a = glance(), list = [], [W, H] = size(), deg = follower.hfov / Math.max(W, H), kx = deg * W / 96, ky = deg * H / 54, R = Math.ceil(2.5 / Math.min(kx, ky)) + 3, said = [angles()]; let x = 0, y = 0, far = [0, 0]; const from = performance.now(), az0 = pose.pan.at(from / 1000), el0 = pose.el; hold = { raw: true, [by]: speed }; pump(true);
   for (let t = 0, back = false; t < 2 * HALF + 500;) {
     await wait(25); t = performance.now() - from;
-    if (t >= HALF && !back) { back = true; said.push(angles()); hold = { yaw: -yaw, pitch: -pitch }; pump(true); }
+    if (t >= HALF && !back) { back = true; said.push(angles()); hold = { raw: true, [by]: -speed }; pump(true); }
     if (t >= 2 * HALF && hold) hold = null;
     const at = performance.now() - from; [x, y] = pictureShift(a, glance(), x, y, Math.min(16, R)); list.push([at / 1000, x * kx, y * ky]);
     if (Math.hypot(x * kx, y * ky) > Math.hypot(...far)) far = [x * kx, y * ky];
   }
-  hold = null; await wait(300); said.push(angles()); return { far, list, half: HALF / 1000, said };
+  hold = null; await wait(300); said.push(angles());
+  const real = pose.live(performance.now() / 1000) ? pose.list.filter(q => q[0] >= from / 1000).map(q => [q[0] - from / 1000, q[1] - az0, q[2] - el0]) : null, big = k => real.reduce((m, q) => Math.abs(q[k]) > Math.abs(m) ? q[k] : m, 0);
+  return { speed, far, list, half: HALF / 1000, said, real, turned: real && [big(1), big(2)], el0 };
 }
 // Which way did the picture go? 0 left, 1 up, 2 right, 3 down, or null if it hardly moved or went slanted
 export const heading = ([x, y]) => Math.max(Math.abs(x), Math.abs(y)) < 4 || Math.max(Math.abs(x), Math.abs(y)) < 1.7 * Math.min(Math.abs(x), Math.abs(y)) ? null : Math.abs(x) > Math.abs(y) ? x < 0 ? 0 : 2 : y < 0 ? 1 : 3;
@@ -641,27 +777,125 @@ export function readCheck(p, u, sure) {
   if (a === b) return { turn: a, revPan: false, revTilt: false };
   const turn = a === 0 || a === 1 ? a : b; return { turn, revPan: a !== turn, revTilt: b !== turn };   // one of the two motors is wired the other way round
 }
-function learnAxis(name, r, speed, k, turn) { // k: 1 = left/right, 2 = up/down
-  const back = ([t, x, y]) => [[t, x, y], [t, y, -x], [t, -x, -y], [t, -y, x]][turn], m = fitMotor(r.list.map(q => { const v = back(q); return [v[0], v[k]]; }), speed, r.half); if (!m) return;
+function learnAxis(name, list, speed, half, see) { // list: [seconds, degrees]; see: extra seconds until the picture shows it
+  const m = fitMotor(list, speed, half); if (!m) return;
   m.scale = Math.abs(m.scale); const good = m.miss < 1.6 && m.scale > 0.4 && m.scale < 2.2;
-  note(`${name}: answers after ${m.lag.toFixed(2)} s, motor ${m.motor.toFixed(2)} s, speed x${m.scale.toFixed(2)}, misfit ${m.miss.toFixed(1)} deg, ${r.list.length} looks${good ? '' : ', not used'}`);
-  store(name, good ? { lag: +m.lag.toFixed(3), motor: +Math.max(0.03, m.motor).toFixed(3), scale: +m.scale.toFixed(3) } : null);
+  note(`${name}: answers after ${m.lag.toFixed(2)} s, motor ${m.motor.toFixed(2)} s, speed x${m.scale.toFixed(2)}, misfit ${m.miss.toFixed(1)} deg, ${list.length} looks${good ? '' : ', not used'}`);
+  store(name, good ? { lag: +(m.lag + see).toFixed(3), motor: +Math.max(0.03, m.motor).toFixed(3), scale: +m.scale.toFixed(3) } : null);
 }
+const turnBack = (q, [t, x, y]) => [[t, x, y], [t, y, -x], [t, -x, -y], [t, -y, x]][q];
+// In Follow mode the gimbal turns with its handle, which fights the steering. It reports its mode, so ask for Free mode and see if it took it.
+async function freeFromHandle() {           // true = still in Follow mode
+  if (!fresh() || ang.mode !== 'Follow') return false;
+  hold = null; for (let i = 0; i < 3 && ang.mode === 'Follow'; i++) { while (busy) await wait(5); await send(null, setMode(0)); await wait(700); } note(`asked for Free mode: now ${ang.mode}`); return ang.mode === 'Follow';
+}
+
+/* Vertical position: roll the whole phone a quarter turn counterclockwise (motor 1), so motor 3 hangs above it and pans.
+   The gimbal has no such preset, so the page turns it there and, if it doesn't stay by itself, keeps holding it there. */
+let stance = null, trying = false, stopTry = false;    // stance: {target, by, way, stays, sum, last, busy}
+const lean = () => pose.lean, leanOk = () => pose.live(performance.now() / 1000) && pose.plane > 0.45;
+function stanceRate(t) {                     // degrees per second of lean
+  const s = stance, dt = Math.min(0.2, (t - (s.last ?? t)) / 1000); s.last = t; if (!leanOk()) return 0;
+  const e = wrap(s.target - lean()), far = Math.abs(e); if (s.stays) { s.busy = far > 3 ? true : far < 1 ? false : s.busy; if (!s.busy) return 0; }
+  if (far < 15) s.sum = clamp(s.sum + e * 1.2 * dt, -35, 35); const top = s.top ?? 25; return clamp(1.8 * e + (s.stays ? 0 : s.sum), -top - 10, top + 10);
+}
+function giveUp() { return stopTry || !writeChar || !leanOk() || ang?.stuck || stat?.motorsOff; }
+async function pause(ms) { const end = performance.now() + ms; while (performance.now() < end) { if (giveUp()) return false; await wait(20); } return true; }
+async function probe(speed = 15, ms = 700) { // try each command briefly, both ways: what does it turn?
+  const out = {}; for (const by of ['roll', 'yaw', 'pitch']) {
+    const s = () => [pose.pan.at(performance.now() / 1000), pose.el, lean()], a = s(); hold = { raw: true, [by]: speed }; pump(true); if (!await pause(ms)) break; hold = { raw: true, [by]: -speed }; await wait(150); const b = s();
+    out[by] = b.map((v, i) => i === 2 ? wrap(v - a[i]) : v - a[i]); if (!await pause(ms)) break; hold = { raw: true }; if (!await pause(450)) break; const c = s(); out[by].rest = wrap(c[2] - a[2]);
+  }
+  hold = null; note('probe (right, up, lean): ' + Object.entries(out).map(([k, v]) => `${k} ${v.map(n => n.toFixed(1))} left ${v.rest?.toFixed(1)}`).join('; ') + `; gimbal says ${angles()}`); return out;
+}
+async function turnTo(target, by, way, top = 25) { // returns 'there', 'stuck' or 'stopped'
+  const from = lean(), t0 = performance.now(), az = pose.pan.at(t0 / 1000), el = pose.el; let best = Math.abs(wrap(target - from)), bestAt = t0; stance = { target, by, way, stays: false, top, sum: 0 }; pump(true);
+  for (;;) {
+    await wait(30); const t = performance.now(), left = Math.abs(wrap(target - lean())); if (giveUp()) { stance = null; return 'stopped'; }
+    if (left < 2.5) { note(`turned ${wrap(lean() - from).toFixed(0)} deg in ${((t - t0) / 1000).toFixed(1)} s, side effects ${(pose.pan.at(t / 1000) - az).toFixed(0)},${(pose.el - el).toFixed(0)}`); return 'there'; }
+    if (left < best - 1) { best = left; bestAt = t; } if (t - bestAt > 1300 || left > best + 12) { stance = null; note(`stuck after ${wrap(lean() - from).toFixed(0)} deg, ${left.toFixed(0)} to go, side effects ${(pose.pan.at(t / 1000) - az).toFixed(0)},${(pose.el - el).toFixed(0)}`); return 'stuck'; }
+  }
+}
+async function reach(target) {               // turn there; the commands may change jobs on the way, so look again when stuck
+  let v = saved.vertical; for (let i = 0; i < 4; i++) {
+    if (!v?.by || i) { const a = await probe(), by = whichCommand(a, 2); if (giveUp()) return 'stopped'; if (!by) return 'none'; v = { by, way: Math.sign(a[by][2]) }; }
+    const r = await turnTo(target, v.by, v.way); if (r === 'there') { stance.by = v.by; return r; } if (r === 'stopped') return r;
+  }
+  return 'stuck';
+}
+async function otherWays(from) {             // roll by speed doesn't work: try the other two messages known from newer models
+  for (const [name, packet] of [['angle', turnBy(0, 20, 0, 1)], ['picture 90', turnPicture(90)], ['picture -90', turnPicture(-90)]]) {
+    const a = lean(); while (busy) await wait(5); await send(null, packet); if (!await pause(name === 'angle' ? 1800 : 3500)) return null; const d = wrap(lean() - a); note(`${name}: leaned ${d.toFixed(0)} deg, gimbal says ${angles()}`); if (Math.abs(d) > 8) return name;
+  }
+  return null;
+}
+const PROBLEM = () => !writeChar ? 'The gimbal connection dropped.' : ang?.stuck || stat?.motorsOff ? 'The gimbal says it is stuck or protecting its motors. Switch it off and check the balance.' : !leanOk() ? "I can't sense how the phone is turned. Point it straight ahead and allow motion access." : 'Stopped.';
+async function goVertical(first) {
+  if (trying || checking) return; if (recorder) return say('Stop recording first.'); await askTilt(); if (!writeChar) return say('Connect the gimbal first.'); await wait(300);
+  if (!leanOk()) return say("I can't sense how the phone is turned. Allow motion access and point the phone straight ahead.");
+  $('panel').hidden = true; stopAll(); levelling = home = null; trying = true; stopTry = false; buttons(); const start = lean(), from = Math.round(start / 90) * 90, target = wrap(from + 90); let how;
+  try {
+    for (let i = 3; i; i--) { say(`Handle forward, hold still, fingers clear. The phone turns by itself. Tap the screen to stop. Starting in ${i}…`); if (!await pause(1000)) return say(PROBLEM()); }
+    note(`vertical: from ${start.toFixed(0)} to ${target}, handle ${stat ? stat.forward ? 'forward' : 'not forward' : '?'}, mode ${ang?.mode ?? '?'}`); say('Turning. Tap the screen to stop.'); await freeFromHandle();
+    how = await reach(target);
+    if (how === 'none') { const w = await otherWays(from); if (!stopTry) say(w ? `The phone turned with a different command (${w}). Copy the report for Claude: this can be built in.` : "The gimbal doesn't roll on my command. Copy the report for Claude."); if (stopTry) say('Stopped.'); return; }
+    if (how !== 'there') return say(how === 'stuck' ? `The gimbal only got to ${Math.abs(wrap(lean() - from)).toFixed(0)} degrees. Copy the report for Claude.` : PROBLEM());
+    if (!await pause(1200)) { stance = null; return say(PROBLEM()); }
+    if (first || saved.vertical?.stays === undefined) {   // does it stay without help?
+      const s = stance; stance = null; say('Nearly there. Checking whether it stays…'); const a = lean(); let ok = await pause(300), drift = 0; for (let i = 0; ok && i < 20; i++) { ok = await pause(100); drift = Math.max(drift, Math.abs(wrap(lean() - a))); if (drift > 25) break; }
+      if (!ok) return say(PROBLEM()); note(`left alone it leaned back ${drift.toFixed(0)} deg`); store('vertical', { by: s.by, way: s.way, stays: drift < 4 }); stance = { ...s, sum: 0 }; if (!await pause(1500)) { stance = null; return say(PROBLEM()); }
+    }
+    stance.stays = saved.vertical.stays; stance.back = from; goPlace('vertical'); store('vertical_on', true); say(saved.checked ? 'Vertical. ' + ready() : stream ? 'Vertical. Now tap Check directions once in this position.' : 'Vertical. Now start the camera.');
+  } finally { trying = false; hold = null; buttons(); }
+}
+async function goHorizontal() {
+  if (trying || !stance) return; if (recorder) return say('Stop recording first.'); stopAll(); levelling = home = null; const s = stance; trying = true; stopTry = false; buttons(); say('Turning back. Tap the screen to stop.');
+  const r = await turnTo(s.back, s.by, s.way); stance = null; trying = false; hold = null; goPlace('normal'); store('vertical_on', false); say(r === 'there' ? 'Horizontal. ' + (stream ? ready() : '') : 'Turned off. If the phone is still vertical, press the power button twice to recentre it.'); buttons();
+}
+addEventListener('pointerdown', e => { if (trying) { stopTry = true; e.preventDefault(); e.stopPropagation(); } }, true);
+$('vertical').onclick = () => stance ? goHorizontal() : goVertical(false); $('setVertical').onclick = () => { store('vertical', null); goVertical(true); };
+
 $('check').onclick = async () => {
-  if (!stream || !writeChar || checking) return say(!stream ? 'Start the camera first.' : 'Connect the gimbal first.');
-  stopAll(); checking = true; buttons(); $('panel').hidden = true;
+  if (trying) return; if (!stream || !writeChar || checking) return say(!stream ? 'Start the camera first.' : 'Connect the gimbal first.');
+  stopAll(); levelling = home = null; checking = true; buttons(); $('panel').hidden = true;
   say('Checking directions. Keep the handle still and point at something with detail…'); await wait(700);
   const flip = (id, v) => { $(id).checked = v; store(id, v); };
   store('checked', false); flip('revPan', false); flip('revTilt', false);
-  const p = await nudge(25, 0), u = await nudge(0, 18), f = v => v.far.map(n => n.toFixed(0)).join(','); checking = false; freeAt = performance.now();
+  store('axes', null); const tries = {}, used = stance ? [stance.by] : [], f = v => v.far.map(n => n.toFixed(0)).join(',');
+  for (const by of ['yaw', 'pitch', 'roll']) if (!used.includes(by) && Object.keys(tries).length < 2) tries[by] = await nudge(by, by === 'yaw' ? 25 : 18);
+  const live = performance.now() - sensedAt < 3000 && sensed !== null; let [byPan, byTilt] = Object.keys(tries);
+  // usually "yaw" turns and "pitch" tilts, but in some positions the gimbal's motors swap jobs
+  if (live && Object.values(tries).every(v => v.turned)) {
+    const pick = () => { const all = Object.fromEntries(Object.entries(tries).map(([k, v]) => [k, v.turned && [...v.turned, 0]])); return [whichCommand(all, 0), whichCommand(all, 1)]; };
+    let q = pick(); if ((!q[0] || !q[1]) && !stance && q.some(Boolean)) { tries.roll = await nudge('roll', 18); q = pick(); }
+    note('answers: ' + Object.entries(tries).map(([k, v]) => `${k} turned it ${v.turned?.map(n => n.toFixed(0))}`).join('; ')); byPan = q[0] ?? byPan; byTilt = q[1] ?? byTilt; if (byPan !== 'yaw' || byTilt !== 'pitch') note(`turning uses ${byPan}, tilting uses ${byTilt}`);
+    if (!q[0] !== !q[1]) { checking = false; freeAt = performance.now(); buttons(); return say(q[0] ? 'In this position the gimbal turns left and right for me, but not up and down.' : "In this position the gimbal only tilts for me. It won't turn left and right, so following won't work well. Copy the report for Claude."); }
+  }
+  const p = tries[byPan], u = tries[byTilt]; checking = false; freeAt = performance.now();
   note(`directions: right moved picture ${f(p)}; up moved picture ${f(u)} deg; gimbal says ${p.said.join(' ')} and ${u.said.join(' ')}`);
-  const live = performance.now() - sensedAt < 3000 && sensed !== null, r = readCheck(heading(p.far), heading(u.far), live);
+  let r = readCheck(heading(p.far), heading(u.far), live), gyro = null, handle = false;
+  if (p.turned && u.turned) {                // the motion sensor saw it too, even if the picture had nothing to hold on to
+    const [az, slip] = p.turned, [sway, el] = u.turned; note(`sensor: right turned it ${az.toFixed(0)},${slip.toFixed(0)}; up turned it ${sway.toFixed(0)},${el.toFixed(0)} deg, looking ${p.el0.toFixed(0)} up`);
+    if (Math.abs(az) > 5 && Math.abs(el) > 4 && Math.abs(az) > 2 * Math.abs(slip) && Math.abs(el) > 1.5 * Math.abs(sway)) {
+      const revPan = az < 0, revTilt = el < 0, a = heading(p.far), b = heading(u.far), ta = a === null ? null : (a + (revPan ? 2 : 0)) % 4, tb = b === null ? null : (b + 1 + (revTilt ? 2 : 0)) % 4;
+      const turn = ta !== null && ta === tb ? ta : 0, lean = Math.cos(p.el0 * Math.PI / 180), path = (v, k) => t => { const L = v.real; let i = L.findIndex(q => q[0] >= t); return t <= 0 || i <= 0 ? i === -1 ? L[L.length - 1][k] : 0 : L[i - 1][k] + (L[i][k] - L[i - 1][k]) * (t - L[i - 1][0]) / Math.max(1e-4, L[i][0] - L[i - 1][0]); };
+      const fp = fitPicture(p.list.map(q => { const v = turnBack(turn, q); return [v[0], -v[1]]; }), t => path(p, 1)(t) * lean), fu = fitPicture(u.list.map(q => { const v = turnBack(turn, q); return [v[0], v[2]]; }), path(u, 2)), ok = [fp, fu].filter(f => f && f.miss < 1.3 && f.size > 0.5 && f.size < 1.6);
+      const see = ok.length ? ok.reduce((s, f) => s + f.see, 0) / ok.length : 0.08, size_ = ok.length ? ok.reduce((s, f) => s + f.size, 0) / ok.length : 1;
+      note(`picture is ${see.toFixed(3)} s behind the sensor, size x${size_.toFixed(2)} (${[fp, fu].map(f => f ? `${f.see.toFixed(3)} ${f.size.toFixed(2)} misfit ${f.miss.toFixed(1)}` : '?').join('; ')})`);
+      if (ok.length && zoom === 1) { const lens = clamp((saved.lens || 1) / size_, 0.7, 1.5); follower.hfov *= lens / (saved.lens || 1); store('lens', +lens.toFixed(3)); }
+      r = { turn, revPan, revTilt }; gyro = { see: +clamp(see, 0.02, 0.2).toFixed(3) };
+      store('axes', { pan: byPan, tilt: byTilt }); flip('revPan', revPan); flip('revTilt', revTilt); checking = true; handle = await freeFromHandle(); checking = false; freeAt = performance.now();
+    }
+  }
   if (r) {
-    flip('revPan', r.revPan); flip('revTilt', r.revTilt); learnAxis('pan', p, 25, 1, r.turn); learnAxis('tilt', u, 18, 2, r.turn);
+    flip('revPan', r.revPan); flip('revTilt', r.revTilt); store('gyro', gyro);
+    if (gyro) { learnAxis('pan', p.real.map(q => [q[0], q[1]]), p.speed, p.half, gyro.see); learnAxis('tilt', u.real.map(q => [q[0], q[2]]), u.speed, u.half, gyro.see); }
+    else { learnAxis('pan', p.list.map(q => { const v = turnBack(r.turn, q); return [v[0], v[1]]; }), 25, p.half, 0); learnAxis('tilt', u.list.map(q => { const v = turnBack(r.turn, q); return [v[0], v[2]]; }), 18, u.half, 0); }
     if (r.turn) { setTurn(follower.quarter + r.turn, 'direction check'); if (live) store('fix', ((saved.fix || 0) + r.turn) % 4); } store('turn', follower.quarter); store('checked', true); apply();
   }
   const moved = v => Math.hypot(...v.far) >= 4;
-  say(r ? 'Directions set. Tap Follow, or tap a person. Drag to aim.' : moved(p) && moved(u) ? 'I saw it move, but not clearly enough to tell the directions. Hold the handle still and try again.'
+  say(r ? handle ? 'Directions set. Your gimbal is still in Follow mode and turns with the handle. Press its power button once for Free mode.' : 'Directions set. Tap Follow, or tap a person. Drag to aim.'
+    : p.turned && Math.hypot(...p.turned) < 3 && Math.hypot(...u.turned) < 3 ? "The gimbal didn't turn. Press its power button once, check that it's balanced, and try again." : moved(p) && moved(u) ? 'I saw it move, but not clearly enough to tell the directions. Hold the handle still and try again.'
     : moved(p) || moved(u) ? `I only saw it move ${moved(p) ? 'left and right' : 'up and down'}. Face something with more detail and try again.`
     : "I couldn't see the picture move. Face something with detail and try again. If the gimbal doesn't turn at all, press its power button once.");
   buttons();
@@ -673,8 +907,9 @@ function waitText() { if (stream && detector && !follower.target && !follower.wa
 /* Camera */
 $('camera').onclick = () => startCamera(); $('cams').onchange = () => startCamera();
 let opening = false, zooms = [], base = 1, dark = 0, repairs = 0;
-$('zoom').onclick = async () => {
-  const to = zooms[(zooms.indexOf(zoom) + 1) % zooms.length], track = stream?.getVideoTracks()[0]; if (!to || !track) return;
+$('zoom').onclick = () => zoomTo(zooms[(zooms.indexOf(zoom) + 1) % zooms.length]);
+async function zoomTo(to) {
+  const track = stream?.getVideoTracks()[0]; if (!to || !track) return;
   try { await track.applyConstraints({ advanced: [{ zoom: to * base }] }); const k = to / zoom; zoom = to; follower.zoomed(k); } catch (e) { note('zoom: ' + why(e)); zooms = []; say("Zoom doesn't work with this camera."); } buttons();
 };
 // iOS sometimes shows a black or frozen picture although the camera is running. Attach it again, then open it again.
@@ -711,7 +946,7 @@ async function startCamera(plain) {
     const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && !/front|facetime/i.test(d.label));
     $('cams').replaceChildren(new Option('Main camera (automatic)', ''), ...cams.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId))); $('cams').value = id;
     const name = id ? $('cams').selectedOptions[0]?.text || '' : ''; // how wide the lens sees, across the long side
-    follower.hfov = /ultra/i.test(name) ? 100 : /tele/i.test(name) ? 26 : 65; zoom = 1; base = s.zoom || 1; zooms = c.zoom ? [1, 2, 3].filter(z => z * base <= c.zoom.max) : []; if (c.zoom) note(`zoom ${c.zoom.min} to ${c.zoom.max}, now ${s.zoom}`);
+    follower.hfov = /ultra/i.test(name) ? 100 : /tele/i.test(name) ? 26 : 65 * (saved.lens || 1); zoom = 1; base = s.zoom || 1; zooms = c.zoom ? [1, 2, 3].filter(z => z * base <= c.zoom.max) : []; if (c.zoom) note(`zoom ${c.zoom.min} to ${c.zoom.max}, now ${s.zoom}`);
     dark = 0;
     note(`camera ${s.width}x${s.height}@${Math.round(s.frameRate || 0)} "${track.label}" sound:${stream.getAudioTracks().length}`);
     awake();
@@ -817,35 +1052,63 @@ function tick() {
   lastDetect = performance.now(); if (active) { work += (lastDetect - now - work) * (work ? 0.1 : 1); tuneDelay(); if (follower.target) pump(true); } if (active) { fps += (1 / Math.max(dt, 0.001) - fps) * 0.1; frames++; if (dt < 2) slowest = Math.max(slowest * 0.98, dt); }
   watchSteering(event, now); if (event === 'locked' && !follower.target) return;
   if (event === 'locked') { say(!writeChar ? 'Following on screen only. Connect the gimbal to make it turn.' : saved.checked ? 'Following.' : 'Following. If it turns the wrong way, tap Stop, then Check directions.'); if ($('autoRec').checked && !recorder) startRecording(true); }
-  if (event === 'nobody') say("I can't see a person there. Tap right on them, or get a bit closer.");
+  if (event === 'locked') before = null;
+  if (event === 'nobody' && before) { const b = before; before = null; follower.select(b.x, b.y); say("Couldn't catch them. Back to the first person."); }
+  else if (event === 'nobody' && wantMiddle > 0) { wantMiddle--; const b = follower.middle(); if (b) follower.select(b.x + b.w / 2, b.y + b.h / 2); else setTimeout(() => { if (!follower.target && !follower.want && wantMiddle > 0) followMiddle(true); }, 400); }   // they had just moved: look again
+  else if (event === 'nobody') say("I can't see a person there. Tap right on them, or get a bit closer.");
   if (event === 'lost') say(writeChar && !saved.checked && now - ride?.t < 4000 && Math.abs(leftBy) > 15 && leftBy * follower.pan.cmd > 0 ? 'Lost them. If the camera turned away from them, tap Check directions again in Settings.' : 'Lost them. Looking…');
   if (event === 'found') say('Found them again.');
   if (event === 'gone') { say($('hands').checked && armed ? 'Lost them. Waiting for someone in the middle.' : 'Lost them. Tap Follow or tap the person to start again.'); if (recorder?.auto) finish(); }
   if (frames > 60 && fps < 7 && !slowSaid && follower.target) { slowSaid = true; say('Following is running slowly on this phone. Choose 1080p, 30 fps in Settings, close other apps and let the phone cool down.'); }
-  if (event === 'gone') rideOver();
+  if (event === 'gone') { rideOver(); if ($('level').checked && home !== null) levelTo(home, 0); }
   if (event) buttons();
   draw(W, H);
 }
 /* One button for everything: also what the gimbal's own button does */
-function followMiddle() {
+let wantMiddle = 0;
+function followMiddle(more) {
+  if (more !== true) wantMiddle = 3;
   if (!stream || !detector) return say('Start the camera first.'); armed = $('hands').checked;
   const b = follower.middle(); if (!b) return say(armed ? 'Nobody in view yet. Waiting for someone in the middle.' : 'I can\'t see anyone yet. Point the camera at the rider.');
   follower.select(b.x + b.w / 2, b.y + b.h / 2); buttons();
 }
 function bigButton() { touched = performance.now(); if (follower.target || follower.want) $('stop').onclick(); else if (recorder) finish(); else followMiddle(); }
-$('follow').onclick = followMiddle;
+// Follow and record with one press; press again to stop both. If nobody is in view yet, take the first person in the middle.
+let seeking = false;
+function go() {
+  if (recorder || follower.target || follower.want || seeking) { seeking = false; const r = recorder; $('stop').onclick(); if (r && r === recorder) finish(); return; }
+  if (!stream || !detector) return say('Start the camera first.'); startRecording(true); if (follower.middle()) followMiddle(); else { seeking = true; say('Recording. Waiting for someone in the middle.'); }
+}
+// Wrong person? Jump to the next one, without touching the screen
+let before = null;
+function nextPerson(dir) {
+  if (!follower.target) return followMiddle(); const T = follower.target, [W, H] = size(), b = follower.neighbour(video, W, H, dir), side = dir > 0 ? 'right' : 'left';
+  if (!b) return say(`Nobody else to the ${side}.`); before = { x: T.x, y: T.y }; follower.select(b.x + b.w / 2, b.y + b.h / 2); say(`Switching to the person on the ${side}…`); buttons();
+}
+$('follow').onclick = () => followMiddle();
 let touched = performance.now(), near = null; addEventListener('pointerdown', () => { touched = performance.now(); }, true);
 function handsFree(now) {                    // someone who stays in the middle for a moment is the rider
+  if (seeking) { const b = follower.middle(0.45); if (b) { seeking = false; follower.select(b.x + b.w / 2, b.y + b.h / 2); buttons(); } return; }
   if (!$('hands').checked || !armed || checking || hold || finger || finder) { near = null; return; }
   const b = follower.middle(0.12); if (!b) { if (near && now - near.seen > 400) near = null; return; }
   if (!near) near = { from: now, seen: now }; near.seen = now;
   if (now - near.from > 1200) { near = null; follower.select(b.x + b.w / 2, b.y + b.h / 2); buttons(); }
 }
 /* Remember how well the steering did, for the report */
+/* Afterwards, tilt back to where the camera looked before following (or level). Only with a confirmed motion sensor. */
+let levelling = null, home = null;
+const canLevel = () => !!(writeChar && saved.gyro && saved.checked && pose.live(performance.now() / 1000));
+function levelTo(el, pause) { if (!canLevel() || Math.abs(pose.el - el) < 5) return; const t = performance.now(); levelling = { el, from: t + pause, until: t + pause + 6000, gap: Math.abs(pose.el - el) }; }
+function levelStep(t) {
+  const l = levelling, d = l.el - pose.el, stop = why => { levelling = null; home = null; note(`tilt back: ${why}, ${d.toFixed(0)} deg left`); return null; };
+  if (t < l.from) return { yaw: 0, pitch: 0 }; if (!canLevel()) return stop('no sensor'); if (Math.abs(d) < 1) return stop('done'); if (t > l.until) return stop('too slow');
+  if (t - l.from > 900 && Math.abs(d) > l.gap + 3) return stop('wrong way'); return { yaw: 0, pitch: clamp(d * 1.8, -25, 25) * Math.min(1, (t - l.from) / 400 + 0.1) };
+}
+$('flat').onclick = () => { $('panel').hidden = true; if (!canLevel()) return say(saved.gyro ? 'Connect the gimbal first.' : 'Run Check directions first, with motion access allowed.'); stopAll(); levelTo(0, 0); say('Levelling.'); };
 let ride = null, rides = [], leftBy = 0;
 function watchSteering(event, now) {
   const T = follower.target, [W, H] = size(), deg = follower.hfov / Math.max(W, H);
-  if (event === 'locked') { rideOver(); ride = { t: now, last: now, turned: 0, off: [], trail: [], lost: 0, next: 0 }; }
+  if (event === 'locked') { if (!levelling && !ride) home = pose.el; levelling = null; rideOver(); ride = { t: now, last: now, turned: 0, off: [], trail: [], lost: 0, next: 0 }; }
   if (!ride) return; if (event === 'lost') ride.lost++;
   if (T && T.lostFor === 0 && writeChar && !saved.checked) {   // directions never confirmed: stop if steering makes it worse instead of better
     const e = [(T.x - 0.5) * W * deg, (0.5 - T.y) * H * deg], m = Math.hypot(...e), z = ride.wild ??= { m, t: now, last: now, push: 0, n: 0 }; z.push += (follower.out.yaw * e[0] + follower.out.pitch * e[1]) / Math.max(m, 1) * Math.min(0.2, (now - z.last) / 1000); z.last = now;
@@ -854,7 +1117,7 @@ function watchSteering(event, now) {
   }
   if (T && T.lostFor === 0) {
     const x = (T.x - 0.5) * W * deg, y = (0.5 - T.y) * H * deg; if (now - ride.t > 1000) ride.off.push(Math.abs(x)); if (ride.off.length > 5000) ride.off.splice(0, 1000);
-    leftBy = x; ride.turned += Math.abs(follower.out.yaw) * Math.min(0.2, (now - ride.last) / 1000); ride.last = now; if (now > ride.next) { ride.next = now + 200; ride.trail.push(`${((now - ride.t) / 1000).toFixed(1)} ${x.toFixed(0)} ${y.toFixed(0)} ${follower.out.yaw.toFixed(0)} ${follower.out.pitch.toFixed(0)}`); if (ride.trail.length > 100) ride.trail.shift(); }
+    leftBy = x; ride.turned += Math.abs(follower.out.yaw) * Math.min(0.2, (now - ride.last) / 1000); ride.last = now; if (now > ride.next) { ride.next = now + 200; ride.trail.push(`${((now - ride.t) / 1000).toFixed(1)} ${x.toFixed(0)} ${y.toFixed(0)} ${follower.out.yaw.toFixed(0)} ${follower.out.pitch.toFixed(0)} ${pose.pan.at(now / 1000).toFixed(0)} ${pose.el.toFixed(0)}`); if (ride.trail.length > 100) ride.trail.shift(); }
   }
 }
 function rideOver() {
@@ -863,20 +1126,21 @@ function rideOver() {
   rides.push(ride.trail); if (rides.length > 2) rides.shift(); ride = null;
 }
 function stopAll(text) {
-  rideOver(); follower.stop(); hold = null; if (text) say(text); buttons(); }
+  const was = !!ride && !checking && !document.hidden; levelling = null; wantMiddle = 0; before = null; seeking = false; rideOver(); follower.stop(); hold = null; if (was && $('level').checked && home !== null) levelTo(home, 700); if (text) say(text); buttons(); }
 $('stop').onclick = () => { const h = $('hands').checked; armed = false; if (recorder?.auto) finish(); stopAll(h ? 'Stopped. Hands-free is paused until you tap Follow.' : 'Stopped. Tap Follow, or tap a person.'); };
 
 /* Which way up is the phone? In the gimbal it usually sits sideways, but the page may still be upright (rotation lock). */
 const size = () => { const w = video.videoWidth, h = video.videoHeight; return follower.quarter & 1 ? [h, w] : [w, h]; };   // of the upright picture
-const canTurn = () => !recorder && !checking && !follower.target && !follower.want && !finger;
+const canTurn = () => !trying && !recorder && !checking && !follower.target && !follower.want && !finger;
 function setTurn(q, how) {
   q = (q % 4 + 4) % 4; if (q === follower.quarter) return; follower.quarter = q; follower.seen = []; $('stage').className = q ? 'q' + q : ''; if (!q) $('stage').removeAttribute('class');
   note(`picture turned ${q * 90} deg (${how})`);
 }
+const pose = new Pose();
 let sensed = null, sensedAt = -1e9, leaning = null, votes = [0, 0, 0, 0], voteAt = 0;
 function onTilt(e) {                         // gravity, from the phone's motion sensor
   if (e.beta === null || e.beta === undefined) return; const k = Math.PI / 180, b = e.beta * k, c = e.gamma * k, x = -Math.cos(b) * Math.sin(c), y = Math.sin(b);   // where "up" is on the phone
-  const now = performance.now(); sensedAt = now; if (Math.hypot(x, y) < 0.5 || Math.max(Math.abs(x), Math.abs(y)) < 1.4 * Math.min(Math.abs(x), Math.abs(y))) { leaning = null; return; }   // pointing steeply up or down: can't tell
+  const now = performance.now(); if (e.alpha !== null && e.alpha !== undefined) { pose.add(e.alpha, e.beta, e.gamma, now / 1000); follower.pose = pose; } sensedAt = now; if (Math.hypot(x, y) < 0.5 || Math.max(Math.abs(x), Math.abs(y)) < 1.4 * Math.min(Math.abs(x), Math.abs(y))) { leaning = null; return; }   // pointing steeply up or down: can't tell
   const phone = Math.abs(y) > Math.abs(x) ? y > 0 ? 0 : 2 : x > 0 ? 1 : 3, page = Math.round((window.orientation ?? screen.orientation?.angle ?? 0) / 90), q = ((phone - page) % 4 + 4) % 4;
   if (!leaning || leaning.q !== q) leaning = { q, t: now }; else if (now - leaning.t > 500) { sensed = q; if (canTurn()) setTurn(q + (saved.fix || 0), 'motion sensor'); }
 }
@@ -904,6 +1168,7 @@ overlay.addEventListener('pointerdown', e => { if (finger || !stream || checking
 overlay.addEventListener('pointermove', e => {
   if (e.pointerId !== finger?.id) return; const f = finger; [f.nx, f.ny] = touchAt(e); const dx = f.nx - f.x, dy = f.ny - f.y;
   if (!f.aim && Math.hypot(dx, dy) > 14) { f.aim = true; stopAll(writeChar ? 'Aiming. Drag further to turn faster, let go to stop.' : 'Connect the gimbal to aim by dragging.'); }
+  if (f.aim) levelling = null;
   if (f.aim) hold = { yaw: aimSpeed(dx), pitch: -aimSpeed(dy) * 0.7 };
 });
 const lift = e => {
@@ -911,7 +1176,7 @@ const lift = e => {
   if (f.aim || e.type !== 'pointerup' || !detector) { if (f.aim && writeChar) say(ready()); return; }
   const [W, H] = size(), v = view(W, H), x = (f.x - v.ox) / v.s / W, y = (f.y - v.oy) / v.s / H;
   if (x < 0 || y < 0 || x > 1 || y > 1) return;
-  armed = $('hands').checked; follower.select(x, y); say('Looking there…'); buttons();
+  armed = $('hands').checked; wantMiddle = 0; follower.select(x, y); say('Looking there…'); buttons();
 };
 overlay.addEventListener('pointerup', lift); overlay.addEventListener('pointercancel', lift); overlay.addEventListener('contextmenu', e => e.preventDefault());
 
@@ -925,7 +1190,7 @@ function draw(W, H) {
   else if (!hold) follower.seen.forEach(b => rect(b, 'rgb(255 255 255/.8)', 2));
   $('stage').dataset.state = T ? T.lostFor > 0.3 ? 'lost' : 'on' : '';
   if (finger?.aim) { g.strokeStyle = '#ffb12b'; g.lineWidth = 4; g.beginPath(); g.arc(finger.x, finger.y, 14, 0, 7); g.moveTo(finger.x, finger.y); g.lineTo(finger.nx, finger.ny); g.stroke(); }
-  $('stats').textContent = [quality(), T && `${fps.toFixed(0)} checks/s`, battery !== null && `gimbal ${battery}%`, recorder && `recording ${clock((performance.now() - recStart) / 1000)}`].filter(Boolean).join(' · ');
+  $('stats').textContent = [quality(), T && `${fps.toFixed(0)} checks/s`, battery !== null && `gimbal ${battery}%`, writeChar && fresh() && ang.mode === 'Follow' && 'Follow mode', recorder && `recording ${clock((performance.now() - recStart) / 1000)}`].filter(Boolean).join(' · ');
 }
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
@@ -998,17 +1263,20 @@ addEventListener('beforeunload', e => { if (clips.length || recorder) e.preventD
 /* Buttons and report */
 function buttons() {
   const cam = !!stream, gim = !!writeChar, busyNow = !!(follower.target || follower.want), rec = !!recorder, show = (id, v) => { $(id).hidden = !v; };
-  show('camera', !cam); show('connect', !gim); show('check', cam && gim && !saved.checked && !checking); show('stop', busyNow); show('follow', cam && !!detector && !busyNow && !checking); show('zoom', cam && zooms.length > 1); show('rescue', orphans.length > 0 && !rec && !busyNow); $('stage').toggleAttribute('data-rec', rec); $('zoom').textContent = zoom + '×'; $('follow').textContent = $('hands').checked && !armed ? 'Follow (resume)' : 'Follow'; if (!busyNow) $('stage').dataset.state = ''; show('record', cam && !checking); show('save', clips.length > 0 && !rec);
+  show('camera', !cam); show('connect', !gim); show('check', cam && gim && !saved.checked && !checking); show('stop', busyNow); show('follow', cam && !!detector && !busyNow && !checking); show('zoom', false); show('rescue', orphans.length > 0 && !rec && !busyNow); $('stage').toggleAttribute('data-rec', rec); $('zoom').textContent = zoom + '×'; $('follow').textContent = $('hands').checked && !armed ? 'Follow (resume)' : 'Follow'; if (!busyNow) $('stage').dataset.state = ''; show('record', cam && !checking); show('save', clips.length > 0 && !rec);
   $('record').textContent = rec ? 'Stop recording' : 'Record'; $('record').setAttribute('aria-pressed', String(rec)); $('record').disabled = !window.MediaRecorder;
-  $('save').textContent = clips.length > 1 ? `Save ${clips.length} clips` : 'Save clip'; $('leave').hidden = !gim; $('again').hidden = !(cam && gim); $('turn').hidden = !cam; $('learn').hidden = !gim; $('forget').hidden = !saved.button; $('learn').textContent = saved.button ? "Learn the gimbal's button again" : "Use the gimbal's record button";
+  $('save').textContent = clips.length > 1 ? `Save ${clips.length} clips` : 'Save clip'; $('leave').hidden = !gim; $('again').hidden = !(cam && gim); $('turn').hidden = !cam; $('flat').hidden = !(cam && gim && saved.gyro); $('learn').hidden = !gim; const keys = Object.keys(saved.keys ?? {}).length > 0; $('forget').hidden = !keys; $('keyRecordRow').hidden = $('keyTripleRow').hidden = $('keySliderRow').hidden = !gim && !keys; $('setVertical').hidden = !gim || !!stance; show('vertical', gim && !!saved.vertical && !busyNow && !checking && !rec); $('vertical').textContent = stance ? 'Horizontal' : 'Vertical'; $('vertical').setAttribute('aria-pressed', String(!!stance)); if (trying) for (const id of ['check', 'follow', 'record', 'vertical', 'zoom']) $(id).hidden = true;
 }
 $('leave').onclick = () => { $('panel').hidden = true; $('connect').onclick(); }; $('again').onclick = () => $('check').onclick();
 $('settings').onclick = () => { const p = $('panel'); p.hidden = !p.hidden; $('settings').setAttribute('aria-expanded', String(!p.hidden)); };
+// the gimbal's own settings: number, length, value
+function tuning(p) { const o = []; for (let i = 0; p && i + 1 < p.length && i + 2 + p[i + 1] <= p.length; i += 2 + p[i + 1]) o.push(`${p[i]}=${p.slice(i + 2, i + 2 + p[i + 1]).reduceRight((s, b) => s * 256 + b, 0)}`); return o.join(' ') || '?'; }
 const hex = p => p.slice(0, 40).map(b => b.toString(16).padStart(2, '0')).join('');
 $('report').onclick = async () => {
   const s = stream?.getVideoTracks()[0]?.getSettings?.() || {};
   const text = [`Rider Tracker ${VERSION}`, navigator.userAgent, `camera ${s.width}x${s.height}@${s.frameRate} lens ${follower.hfov}, really ${video.videoWidth}x${video.videoHeight} ${camFps.toFixed(1)} fps on screen, asked ${$('quality').value}`, `detection ${delegate}, ${fps.toFixed(1)} checks/s, ${work.toFixed(0)} ms each, slowest ${(slowest * 1000).toFixed(0)} ms, ${frames} checks`,
-    `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)} zoom ${zoom}, picture turned ${follower.quarter * 90}, page ${innerWidth}x${innerHeight} turned ${window.orientation ?? screen.orientation?.angle}, sensor ${performance.now() - sensedAt < 3000 ? 'on' : 'off'} ${sensed}`, ...log, ...rides.map(r => 'steering (s, right, up, turn, tilt): ' + r.join(' | ')),
+    `gimbal ${writeChar ? 'connected' : 'not connected'}, sent ${sent}, failed ${failed}, battery ${battery}`, `settings ${JSON.stringify(saved)} zoom ${zoom}, picture turned ${follower.quarter * 90}, page ${innerWidth}x${innerHeight} turned ${window.orientation ?? screen.orientation?.angle}, sensor ${performance.now() - sensedAt < 3000 ? 'on' : 'off'} ${sensed}`, ...log, ...rides.map(r => 'steering (s, right, up, turn, tilt, camera right, camera up): ' + r.join(' | ')),
+    `gimbal now: ${JSON.stringify(ang)} ${JSON.stringify(stat)}, phone leans ${lean().toFixed(0)}, ${stance ? 'vertical' : 'normal'}`, `gimbal settings: ${tuning(kinds.get('04:24')?.last)}`,
     ...[...kinds].map(([k, v]) => `heard ${k} x${v.n} ${(v.n / Math.max(1, (v.t - v.from) / 1000)).toFixed(1)}/s last ${hex(v.last)} changes ${hex(v.moved)}`)].join('\n');
   $('reportText').value = text; $('reportText').hidden = false;
   try { await navigator.clipboard.writeText(text); say('Report copied. Paste it to Claude.'); } catch { $('reportText').select(); say('Select the report text and copy it.'); }
