@@ -14,7 +14,7 @@ final class RideTests: XCTestCase {
     override func tearDown() { w?.end(); w = nil; e = nil }
     func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
     var message: String { e.q.sync { e.screen.message } }
-    @discardableResult func until(_ s: Double, _ what: String, _ f: () -> Bool) -> Bool { let end = Date().addingTimeInterval(s); while Date() < end { if f() { return true }; wait(0.05) }; XCTFail("waited for: \(what). Screen says: \(message)"); return false }
+    @discardableResult func until(_ s: Double, _ what: String, _ f: @escaping () -> Bool) -> Bool { let end = Date().addingTimeInterval(s); while Date() < end { if f() { return true }; wait(0.05) }; XCTFail("waited for: \(what). Screen says: \(message)"); return false }
     func out(_ s: String) { print(">> " + s) }
     func press(_ f: @escaping (Bool) -> Void) { f(true); wait(0.22); f(false) }
 
@@ -79,7 +79,7 @@ final class RideTests: XCTestCase {
     }
     @MainActor func testScreens() throws {
         let dir = URL(fileURLWithPath: "/tmp/shots"); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let m = AppModel()
-        func shot(_ n: String, _ wide: Bool, _ s: Screen, _ f: () -> Void = {}) { m.screen = s; f(); let v = ZStack { Color(red: 0.62, green: 0.7, blue: 0.78); Controls(panel: .constant(nil), wide: wide) }.frame(width: wide ? 852 : 393, height: wide ? 393 : 852).environmentObject(m).environment(\.colorScheme, .dark); let r = ImageRenderer(content: v); r.scale = 2; if let d = r.uiImage?.pngData() { try? d.write(to: dir.appendingPathComponent(n + ".png")) } }
+        func shot(_ n: String, _ wide: Bool, _ s: Screen, _ f: (() -> Void)? = nil) { m.screen = s; f?(); let v = ZStack { Color(red: 0.62, green: 0.7, blue: 0.78); Controls(panel: .constant(nil), wide: wide) }.frame(width: wide ? 852 : 393, height: wide ? 393 : 852).environmentObject(m).environment(\.colorScheme, .dark); let r = ImageRenderer(content: v); r.scale = 2; if let d = r.uiImage?.pngData() { try? d.write(to: dir.appendingPathComponent(n + ".png")) } }
         var s = Screen(); s.message = "Ready. Connect the gimbal, or tap a person to try it on screen."; s.cameraOn = true; s.quarter = 0; s.wide = true; shot("1-start", true, s)
         s.connected = true; s.battery = 74; s.message = "Gimbal connected. Now tap Check directions once."; shot("2-connected", true, s); s.checked = true; s.hasRollWay = true; s.message = "Tap Follow for the person in the middle, or tap anyone."; shot("3-ready", true, s)
         shot("4-ready-upright", false, s) { m.clips = [Clip(file: "a.mov", made: Date(), seconds: 12, wide: true)] }; s.following = true; s.target = .init(x: 0.4, y: 0.3, w: 0.2, h: 0.5); s.checks = 28; s.message = "Recording and following."; shot("5-riding", true, s) { m.recordingSince = Date().addingTimeInterval(-7) }
@@ -89,7 +89,7 @@ final class RideTests: XCTestCase {
     typealias V3 = (Double, Double, Double)
     func matrix(_ a: V3, _ b: V3, _ c: V3) -> CMRotationMatrix { CMRotationMatrix(m11: a.0, m12: a.1, m13: a.2, m21: b.0, m22: b.1, m23: b.2, m31: c.0, m32: c.1, m33: c.2) }
     func CMAccel(_ x: Double, _ y: Double, _ z: Double) -> CMAcceleration { CMAcceleration(x: x, y: y, z: z) }
-    static func film(_ u: URL, _ x: (Double) -> Double, turned: Bool) async throws {
+    static func film(_ u: URL, _ x: @escaping (Double) -> Double, turned: Bool) async throws {
         try? FileManager.default.removeItem(at: u); let w = try AVAssetWriter(url: u, fileType: .mov), i = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 3840, AVVideoHeightKey: 2160]), a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: nil)
         if turned { i.transform = CGAffineTransform(rotationAngle: .pi).concatenating(CGAffineTransform(translationX: 3840, y: 2160)) }; w.add(i); w.startWriting(); w.startSession(atSourceTime: .zero); let ci = CIContext()
         for n in 0..<90 {
