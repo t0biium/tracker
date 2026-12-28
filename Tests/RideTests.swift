@@ -61,6 +61,10 @@ final class RideTests: XCTestCase {
             let s = Place.screen(CGPoint(x: b.mx, y: b.my), q), u = Place.upright(s, q); XCTAssertEqual(u.x, b.mx, accuracy: 1e-9); XCTAssertEqual(u.y, b.my, accuracy: 1e-9); w.end()
         }
     }
+    func testOldSettings() throws {
+        var s = Settings(); s.gain = 2.1; s.normal.checked = true; s.normal.pan = AxisSetup(lag: 0.1, motor: 0.2, scale: 1.1); var d = try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as! [String: Any]
+        d["autoVertical"] = nil; d["quality"] = "8k"; d["something"] = 4; let l = Settings.load(try JSONSerialization.data(withJSONObject: d)); XCTAssertEqual(l.gain, 2.1); XCTAssertEqual(l.normal, s.normal); XCTAssertEqual(l.quality, .uhd30); XCTAssertEqual(Settings.load(Data([1, 2])), Settings())
+    }
     func testMotionSensor() {
         let d = 20.0 * .pi / 180, x = (cos(0.5), -sin(0.5), 0.0), f = (sin(0.5) * cos(d), cos(0.5) * cos(d), sin(d)), z = (-f.0, -f.1, -f.2), y = (z.1 * x.2 - z.2 * x.1, z.2 * x.0 - z.0 * x.2, z.0 * x.1 - z.1 * x.0), g = CMAccel(-x.2, -y.2, -z.2)
         for flip in [false, true] {

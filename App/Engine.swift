@@ -7,8 +7,16 @@ struct Directions: Codable, Equatable {                                         
 }
 struct RollWay: Codable, Equatable { var kind: String, by = "roll", sign = 1.0, options: UInt8 = 0x0a, stays = false }   // kind: speed, angle, absolute or twist
 struct Settings: Codable, Equatable {
-    var quality = Quality.uhd30, lens = Lens.wide, gain = 1.5, useTilt = true, backToTilt = true, recordWhileFollowing = false, handsFree = false, showCut = true, steady = false, volumeKeys = true, autoSave = true
+    var quality = Quality.uhd30, lens = Lens.wide, gain = 1.5, useTilt = true, backToTilt = true, recordWhileFollowing = false, handsFree = false, showCut = true, steady = false, volumeKeys = true, autoSave = true, autoVertical = false, sounds = false, light = false
     var normal = Directions(), vertical = Directions(), rollWay: RollWay?, lensFactor: [String: Double] = [:], keys: [String: LearnedButton] = [:], recordKey = "go", tripleKey = "none", slider = true
+}
+extension Settings {
+    /// Settings saved by another version: take what is known, keep the defaults for the rest
+    static func load(_ d: Data) -> Settings {
+        guard let old = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let base = try? JSONEncoder().encode(Settings()), var all = try? JSONSerialization.jsonObject(with: base) as? [String: Any] else { return Settings() }
+        for (k, v) in old { var one = all; one[k] = v; if let x = try? JSONSerialization.data(withJSONObject: one), (try? JSONDecoder().decode(Settings.self, from: x)) != nil { all = one } }
+        return (try? JSONDecoder().decode(Settings.self, from: JSONSerialization.data(withJSONObject: all))) ?? Settings()
+    }
 }
 /// What the screen shows
 struct Screen: Equatable {
@@ -24,6 +32,7 @@ final class Engine {
     let follower = Follower(), pose = Pose(), eye = CameraEye()
     var link: GimbalLink?
     var settings = Settings() { didSet { if settings != oldValue { onSettings?(settings); apply() } } }
+    var onEvent: ((Follower.Event) -> Void)?
     var onScreen: ((Screen) -> Void)?, onSettings: ((Settings) -> Void)?, record: ((Bool) -> Void)?
     private(set) var screen = Screen()
     private(set) var log: [String] = []
@@ -83,6 +92,7 @@ final class Engine {
         watch(e, t); happened(e, t); show()
     }
     private func happened(_ e: Follower.Event, _ t: Double) {
+        if e != .none { onEvent?(e) }
         switch e {
         case .none: return
         case .locked: before = nil; say(link?.connected != true ? "Following on screen only. Connect the gimbal to make it turn." : directions.checked ? "Following." : "Following. If it turns the wrong way, tap Stop, then Check directions."); if settings.recordWhileFollowing && !recording { autoRecording = true; record?(true) }
@@ -277,7 +287,8 @@ final class Engine {
         guard pause(1.2), let s = on({ stance }) else { on { stance = nil }; return on { problem } }
         if s.way.kind != "twist" {               // does it stay by itself, also while speed commands arrive?
             on { stance = nil; say("Nearly there. Checking whether it stays…") }; let a = lean(); if !pause(1.5) { return on { problem } }; let b = lean(); on { hold = Command(raw: true) }; let ok = pause(1.5); on { hold = nil }; if !ok { return on { problem } }
-            let c = lean(); on { note(String(format: "left alone it leaned back %.0f deg, with speed commands %.0f deg", wrapDeg(b - a), wrapDeg(c - b))); s.way.stays = abs(wrapDeg(c - a)) < 4; s.stays = s.way.stays; s.sum = 0; stance = s }; if !pause(1) { on { stance = nil }; return on { problem } }
+            let c = lean(); on { note(String(format: "left alone it leaned back %.0f deg, with speed commands %.0f deg", wrapDeg(b - a), wrapDeg(c - b))); s.way.stays = abs(wrapDeg(c - a)) < 4; s.stays = s.way.stays; s.sum = 0 }
+            if !s.way.stays { on { say("Almost done…") }; if s.way.kind == "speed" ? turnTo(target, s.way) == .stopped : stepTo(target, s.way) == .stopped { return on { problem } } }; on { stance = s }; if !pause(0.3) { on { stance = nil }; return on { problem } }
         }
         return on { s.back = from; settings.rollWay = s.way; return "Vertical. " + ready }
     }

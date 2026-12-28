@@ -13,7 +13,8 @@ struct SettingsView: View {
                     Picker("Lens", selection: $m.settings.lens) { ForEach(Lens.here.isEmpty ? [.wide] : Lens.here) { Text($0.title).tag($0) } }
                     Toggle("Extra digital smoothing", isOn: $m.settings.steady)
                     Toggle("Shade what a vertical cut leaves out", isOn: $m.settings.showCut)
-                    Toggle("Save clips to Photos by itself", isOn: $m.settings.autoSave)
+                    Toggle("Save clips to Photos by itself", isOn: $m.settings.autoSave); Toggle("Make vertical versions by itself", isOn: $m.settings.autoVertical)
+                    Toggle("Phone light on while recording, for the rider", isOn: $m.settings.light); Toggle("Sounds: start, stop, found, lost", isOn: $m.settings.sounds)
                 }
                 Section("Following") {
                     HStack { Text("Strength"); Slider(value: $m.settings.gain, in: 0.6...2.4) }

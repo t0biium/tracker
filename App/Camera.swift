@@ -2,11 +2,11 @@ import AVFoundation
 import UIKit
 
 enum Quality: String, CaseIterable, Codable, Identifiable {
-    case hd30, hd60, uhd30, uhd60
+    case hd30, hd60, uhd30, uhd60, hd120, hd240
     var id: String { rawValue }
-    var title: String { switch self { case .hd30: "1080p, 30 fps"; case .hd60: "1080p, 60 fps"; case .uhd30: "4K, 30 fps"; case .uhd60: "4K, 60 fps" } }
-    var size: (Int32, Int32) { self == .hd30 || self == .hd60 ? (1920, 1080) : (3840, 2160) }
-    var fps: Double { self == .hd60 || self == .uhd60 ? 60 : 30 }
+    var title: String { switch self { case .hd30: "1080p, 30 fps"; case .hd60: "1080p, 60 fps"; case .uhd30: "4K, 30 fps"; case .uhd60: "4K, 60 fps"; case .hd120: "Slow motion, 1080p, 120 fps"; case .hd240: "Slow motion, 1080p, 240 fps" } }
+    var size: (Int32, Int32) { self == .uhd30 || self == .uhd60 ? (3840, 2160) : (1920, 1080) }
+    var fps: Double { switch self { case .hd30, .uhd30: 30; case .hd60, .uhd60: 60; case .hd120: 120; case .hd240: 240 } }
 }
 enum Lens: String, CaseIterable, Codable, Identifiable {
     case wide, ultra, tele
@@ -81,6 +81,8 @@ final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCa
             if let c = self.movie.connection(with: .video) { let a = CGFloat((4 - quarter) % 4 * 90); if c.isVideoRotationAngleSupported(a) { c.videoRotationAngle = a } }
             self.movie.startRecording(to: url, recordingDelegate: self) }
     }
+    /// The phone's light, dimmed: shows the rider that they are being filmed
+    func light(_ on: Bool) { work.async { guard let d = self.video?.device, d.hasTorch, d.isTorchAvailable, (try? d.lockForConfiguration()) != nil else { return }; if on { try? d.setTorchModeOn(level: 0.25) } else { d.torchMode = .off }; d.unlockForConfiguration() } }
     func finish() { work.async { if self.movie.isRecording { self.ended = CACurrentMediaTime(); self.movie.stopRecording() } } }
     func fileOutput(_ o: AVCaptureFileOutput, didStartRecordingTo u: URL, from c: [AVCaptureConnection]) { begun = CACurrentMediaTime(); ended = 0 }
     func fileOutput(_ o: AVCaptureFileOutput, didFinishRecordingTo u: URL, from c: [AVCaptureConnection], error: Error?) {

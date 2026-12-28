@@ -1,0 +1,5 @@
+"Start filming with ${applicationName}" = "Filme mit ${applicationName}";
+"Start ${applicationName}" = "Starte ${applicationName}";
+"Record with ${applicationName}" = "Aufnahme mit ${applicationName}";
+"Stop filming with ${applicationName}" = "Beende den Film mit ${applicationName}";
+"Stop ${applicationName}" = "Stoppe ${applicationName}";

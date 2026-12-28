@@ -84,7 +84,7 @@ struct Controls: View {
             }
             Spacer()
             if let c = m.converting { HStack { ProgressView(value: m.progress).tint(amber); Button("Stop") { m.cancelVertical() }.buttonStyle(Big()) }.padding(12).background(Color(white: 0.08).opacity(0.85), in: RoundedRectangle(cornerRadius: 16)).id(c) }
-            else if idle {
+            if idle {
                 let row = wide ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 10))
                 row {
                     HStack(spacing: 10) {
