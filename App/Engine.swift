@@ -269,7 +269,7 @@ final class Engine {
     }
     private func rollStep(_ w: RollWay, _ e: Double, _ sec: Double) -> [UInt8] { Packets.turnRoll(w.kind == "absolute" ? (angles?.roll ?? 0) + e * w.sign : e * w.sign, options: w.options, seconds: sec) }
     private var problem: String { stopTry ? "Stopped." : link?.connected != true ? "The gimbal connection dropped." : angles?.stuck == true ? "The gimbal says it is stuck. Switch it off and check the balance." : status?.motorsOff == true ? "The gimbal switched its motors off. Check the balance." : "I lost track of how the phone is turned. Point it straight ahead and try again." }
-    private func giveUp() -> Bool { on { stopTry || link?.connected != true || !pose.leanOk(now) || angles?.stuck == true || status?.motorsOff == true } }
+    private func giveUp() -> Bool { on { stopTry || link?.connected != true || now - (pose.list.last?.t ?? 0) > 1 || pose.plane < 0.45 || angles?.stuck == true || status?.motorsOff == true } }
     private func pause(_ s: Double) -> Bool { let end = now + s; while now < end { if giveUp() { return false }; wait(0.02) }; return true }
     private func lean() -> Double { on { pose.lean } }
 

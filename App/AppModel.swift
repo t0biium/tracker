@@ -19,6 +19,7 @@ struct Clip: Codable, Identifiable, Equatable {
     @Published var converting: String?
     @Published var progress = 0.0
     @Published var notice: String?
+    @Published var nearby: [(name: String, id: UUID)] = []
     let engine: Engine, camera: Camera, gimbal: BluetoothGimbal, motion: Motion
     private var fromEngine = false, conversion: Task<Void, Never>?, detectorReady = false
     static let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
@@ -29,6 +30,7 @@ struct Clip: Codable, Identifiable, Equatable {
         if let d = UserDefaults.standard.data(forKey: "settings"), case let s = Settings.load(d) { settings = s; e.settings = s }
         if let d = try? Data(contentsOf: Self.list), let l = try? JSONDecoder().decode([Clip].self, from: d) { clips = l.filter { FileManager.default.fileExists(atPath: $0.url.path) } }
         e.link = gimbal; gimbal.onBytes = { [weak e] in e?.reader.feed($0) }; gimbal.onState = { [weak e] in e?.linkState($0) }; gimbal.onNote = { [weak e] in e?.note($0) }
+        gimbal.onNearby = { [weak self] l in Task { @MainActor in self?.nearby = l } }
         e.onScreen = { [weak self] s in Task { @MainActor in if self?.screen != s { self?.screen = s } } }
         e.onSettings = { [weak self] s in Task { @MainActor in guard let self else { return }; self.fromEngine = true; self.settings = s; self.fromEngine = false } }
         e.record = { [weak self] on in Task { @MainActor in on ? self?.startRecording() : self?.stopRecording() } }
@@ -68,6 +70,7 @@ struct Clip: Codable, Identifiable, Equatable {
 
     // buttons
     func connect() { let g = gimbal; engine.q.async { g.connected ? g.disconnect() : g.connect() } }
+    func open(_ id: UUID) { let g = gimbal; engine.q.async { g.open(id: id) } }
     func check() { tell { $0.checkDirections() } }
     func follow() { tell { $0.follow() } }
     func stop() { tell { $0.stop() } }

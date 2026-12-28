@@ -32,6 +32,7 @@ struct MainView: View {
             }.frame(width: full.width, height: full.height).overlay { RoundedRectangle(cornerRadius: 50).stroke(edge, lineWidth: 7) }
         }.ignoresSafeArea().background(.black)
             .sheet(item: $panel) { p in if p == .settings { SettingsView() } else { ClipsView() } }
+            .confirmationDialog("Is your gimbal one of these?", isPresented: Binding(get: { !m.nearby.isEmpty }, set: { if !$0 { m.nearby = [] } }), titleVisibility: .visible) { ForEach(m.nearby, id: \.id) { d in Button(d.name) { m.open(d.id) } } }
             .alert("Rider Tracker", isPresented: Binding(get: { m.notice != nil }, set: { if !$0 { m.notice = nil } })) { Button("OK") {} } message: { Text(m.notice ?? "") }
     }
     private var angle: Double { switch m.screen.quarter { case 0: 90; case 1: 180; case 2: -90; default: 0 } }
