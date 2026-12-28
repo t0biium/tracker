@@ -6,3 +6,7 @@ target 'RiderTracker' do
     inherit! :search_paths
   end
 end
+# The detection library belongs in the app only. Linked into the tests as well, it registers everything twice and crashes.
+post_integrate do |installer|
+  Dir.glob('Pods/Target Support Files/*Tests*/*.xcconfig').each { |f| File.write(f, File.read(f).gsub(/^OTHER_LDFLAGS.*$/, 'OTHER_LDFLAGS = $(inherited)')) }
+end
