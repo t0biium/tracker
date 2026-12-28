@@ -30,6 +30,9 @@ jobs:
           set -o pipefail
           DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 Pro \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/'); echo "device $DEV"
           xcodebuild -workspace RiderTracker.xcworkspace -scheme RiderTracker -destination "id=$DEV" -derivedDataPath build/dt CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test 2>&1 | tee test.log | grep -E "error:|Test Case|Executed|TEST|^>>" | head -260
+      - name: What went wrong
+        if: failure()
+        run: "[ -f test.log ] && { grep -n -i -E 'crash|fatal|terminat|failed|restart|timed out' test.log | head -40; echo ------; tail -40 test.log; } | cut -c1-600 || true"
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: logs, path: "*.log\n/tmp/shots/*.png" }
