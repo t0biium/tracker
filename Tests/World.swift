@@ -43,7 +43,7 @@ final class World: GimbalLink {
         return true
     }
     private func step() {
-        let t = CACurrentMediaTime(), dt = min(0.05, t - last); last = t; tick += 1; let c = t < until ? v : (0, 0, 0), k = min(1, dt / 0.08)
+        let t = CACurrentMediaTime(), dt = min(0.05, t - last); last = t; tick += 1; let c = t < until ? v : (yaw: 0.0, pitch: 0.0, roll: 0.0), k = min(1, dt / 0.08)
         w.yaw += (c.yaw - w.yaw) * k; w.pitch += (c.pitch - w.pitch) * k; w.roll += (c.roll - w.roll) * k
         az += w.yaw * dirYaw * dt; el = max(-50, min(50, el + w.pitch * dirPitch * dt)); if roll == .speed { lean -= w.roll * dt }
         if let goal { lean += max(-40, min(40, (goal - lean) * 6)) * dt; if roll == .sag { self.goal! -= (goal - 90) * 0.08 * dt } }
