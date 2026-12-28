@@ -20,7 +20,7 @@ final class RideTests: XCTestCase {
 
     func testDirectionsThenFollowing() {
         for (name, setup) in [("normal", { (_: World) in }), ("both reversed", { $0.dirYaw = -1; $0.dirPitch = -1 }), ("commands swapped", { $0.swapped = true }), ("clip-on lens, upright phone", { $0.seesDegrees = 83; $0.lean = 0 })] as [(String, (World) -> Void)] {
-            begin(setup); e.q.async { self.e.checkDirections() }; guard until(20, "directions set", { message.hasPrefix("Directions set") }) else { out(e.q.sync { e.log.joined(separator: "\n>>    ") }); return }
+            begin(setup); e.q.async { self.e.checkDirections() }; guard until(20, "directions set", { self.message.hasPrefix("Directions set") }) else { out(e.q.sync { e.log.joined(separator: "\n>>    ") }); return }
             let d = e.q.sync { e.settings.normal }, k = e.q.sync { e.settings.lensFactor["wide"] ?? 1 }
             XCTAssertEqual(d.reversePan, name == "both reversed"); XCTAssertEqual(d.reverseTilt, name == "both reversed"); XCTAssertEqual(d.panBy, name == "commands swapped" ? "pitch" : "yaw"); XCTAssertEqual(k, w.seesDegrees / 65, accuracy: 0.1)
             let a = w.az, b = w.el, t0 = CACurrentMediaTime() - w.start; w.rider = { t in (a + 3 + 14 * sin((t - t0) * 0.8), b + 1) }; wait(0.6); e.q.async { self.e.follow() }; until(6, "following") { self.e.q.sync { self.e.follower.target != nil } }; wait(8)
